@@ -1,5 +1,5 @@
 use super::axiom_files;
-use axiomc::{diagnostics::Diagnostic, json_contract};
+use axiomc::{diagnostics::Diagnostic, json_contract, syntax::validate_comment_syntax};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -56,22 +56,21 @@ pub(super) fn format_axiom_sources(path: &Path, check: bool) -> Result<FormatRep
         ));
     }
     let mut reports = Vec::new();
+    let mut pending_writes = Vec::new();
     let mut changed = 0;
     for file in files {
         let original = fs::read_to_string(&file).map_err(|err| {
             Diagnostic::new("fmt", format!("failed to read {}: {err}", file.display()))
                 .with_path(file.display().to_string())
         })?;
+        validate_comment_syntax(&original, &file)?;
         let formatted = format_axiom_source(&original);
         let is_changed = formatted != original;
         let edits = format_edits(&original, &formatted);
         if is_changed {
             changed += 1;
             if !check {
-                fs::write(&file, formatted).map_err(|err| {
-                    Diagnostic::new("fmt", format!("failed to write {}: {err}", file.display()))
-                        .with_path(file.display().to_string())
-                })?;
+                pending_writes.push((file.clone(), formatted));
             }
         }
         reports.push(FormatFileReport {
@@ -80,6 +79,12 @@ pub(super) fn format_axiom_sources(path: &Path, check: bool) -> Result<FormatRep
             edits,
             range: None,
         });
+    }
+    for (file, formatted) in pending_writes {
+        fs::write(&file, formatted).map_err(|err| {
+            Diagnostic::new("fmt", format!("failed to write {}: {err}", file.display()))
+                .with_path(file.display().to_string())
+        })?;
     }
     Ok(FormatReport {
         schema_version: json_contract::JSON_SCHEMA_VERSION,
@@ -98,6 +103,7 @@ pub(super) fn format_axiom_stdin(
     check: bool,
     range: Option<FormatRange>,
 ) -> Result<(String, FormatReport), Diagnostic> {
+    validate_comment_syntax(source, Path::new("<stdin>"))?;
     let formatted = match range {
         Some(range) => format_axiom_range(source, range)?,
         None => format_axiom_source(source),

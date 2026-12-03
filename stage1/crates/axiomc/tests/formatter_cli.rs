@@ -95,3 +95,38 @@ fn fmt_stdin_range_rejects_split_crlf_boundary() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn fmt_rejects_leading_and_trailing_hash_comments_without_editing() {
+    let dir = tempfile::tempdir().expect("temp package");
+    let path = dir.path().join("main.ax");
+    for (source, expected_span) in [
+        ("# leading\nprint 1\n", ":1:1:"),
+        ("// comment # text\r\nprint \"é\" # trailing\r\n", ":2:12:"),
+    ] {
+        std::fs::write(&path, source).expect("source");
+        let stdin = run_fmt(&["fmt", "--stdin", "--check"], source);
+        let stdin_error = String::from_utf8_lossy(&stdin.stderr);
+        assert!(!stdin.status.success());
+        assert!(stdin_error.contains(expected_span), "{stdin_error}");
+        assert!(stdin_error.contains("use \x60//\x60 for comments"), "{stdin_error}");
+        let file = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+            .arg("fmt")
+            .arg(&path)
+            .output()
+            .expect("format file");
+        assert!(!file.status.success());
+        assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), source);
+    }
+}
+
+#[test]
+fn fmt_accepts_supported_comments_and_quoted_markers() {
+    let source = "// Leading comment\n/// Doc comment\nfn display(): string { // After a brace\n    return \"# not // a comment\" // After a statement\n}\n";
+    let result = run_fmt(&["fmt", "--stdin", "--check"], source);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
