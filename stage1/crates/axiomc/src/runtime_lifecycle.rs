@@ -13,6 +13,8 @@
 //! after the borrow extent ends.  Ownership cycles are rejected at attach time
 //! with `lifecycle.ownership_cycle` so deterministic cleanup paths always exist.
 
+pub mod backend;
+
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
