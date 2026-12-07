@@ -922,7 +922,7 @@ pub fn parse_program_with_options_and_recovery(
     path: &Path,
     options: &ParseOptions,
 ) -> Result<Program, Vec<Diagnostic>> {
-    validate_comment_syntax(source, path).map_err(|error| vec![error])?;
+    validate_comment_syntax(source, path)?;
     let source = strip_line_comments(source);
     let expanded_source = expand_declarative_macros(&source, path, options)?;
     let lines: Vec<&str> = expanded_source.source.lines().collect();

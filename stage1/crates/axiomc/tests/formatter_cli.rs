@@ -102,14 +102,17 @@ fn fmt_rejects_leading_and_trailing_hash_comments_without_editing() {
     let path = dir.path().join("main.ax");
     for (source, expected_span) in [
         ("# leading\nprint 1\n", ":1:1:"),
-        ("// comment # text\r\nprint \"é\" # trailing\r\n", ":2:12:"),
+        ("// comment # text\r\nprint \"é\" # trailing\r\n", ":2:11:"),
     ] {
         std::fs::write(&path, source).expect("source");
         let stdin = run_fmt(&["fmt", "--stdin", "--check"], source);
         let stdin_error = String::from_utf8_lossy(&stdin.stderr);
         assert!(!stdin.status.success());
         assert!(stdin_error.contains(expected_span), "{stdin_error}");
-        assert!(stdin_error.contains("use \x60//\x60 for comments"), "{stdin_error}");
+        assert!(
+            stdin_error.contains("use \x60//\x60 for comments"),
+            "{stdin_error}"
+        );
         let file = Command::new(env!("CARGO_BIN_EXE_axiomc"))
             .arg("fmt")
             .arg(&path)
@@ -129,4 +132,38 @@ fn fmt_accepts_supported_comments_and_quoted_markers() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+}
+
+#[test]
+fn fmt_stdin_reports_all_hash_comment_diagnostics_even_with_a_range() {
+    let input = concat!(
+        "print \"🐱\" # astral\r\n",
+        "print 'unclosed # hidden before\r\n",
+        "print \"# quoted\" // # documented\r\n",
+        "# final"
+    );
+    for args in [
+        vec!["fmt", "--stdin", "--check", "--json"],
+        vec!["fmt", "--stdin", "--range", "0:5", "--json"],
+    ] {
+        let result = run_fmt(&args, input);
+        assert_eq!(result.status.code(), Some(1));
+        let payload: Value = serde_json::from_slice(&result.stdout).expect("formatter JSON");
+        let primary = &payload["error"];
+        assert_eq!(primary["path"], "<stdin>");
+        assert_eq!(
+            (&primary["line"], &primary["column"]),
+            (&Value::from(1), &Value::from(11))
+        );
+        let related = primary["related"].as_array().expect("related diagnostics");
+        assert_eq!(related.len(), 2);
+        assert_eq!(
+            (&related[0]["line"], &related[0]["column"]),
+            (&Value::from(2), &Value::from(17))
+        );
+        assert_eq!(
+            (&related[1]["line"], &related[1]["column"]),
+            (&Value::from(4), &Value::from(1))
+        );
+    }
 }
