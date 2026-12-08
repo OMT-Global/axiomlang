@@ -7,7 +7,7 @@
       "path": "stage1/Cargo.toml",
       "role": "compiler_version",
       "selector": "workspace.package.version",
-      "sha256": "273ee68db93ee7659512994a8078c2034cc17e0f7bf28a045ab93be155f75f2a"
+      "sha256": "297cfc4a86e3f97b2f00d744ea77fd9bbd376b1b67fa86e82604dc53cb3a738b"
     }
   },
   "contract_version": "0.24.0",
