@@ -70,6 +70,7 @@ struct I64RuntimeArgs {
 
 #[derive(Clone, Copy)]
 struct I64RuntimeRefs {
+    args: Option<I64RuntimeArgs>,
     write: FuncRef,
     read: FuncRef,
     sleep: FuncRef,
@@ -188,6 +189,7 @@ pub enum I64AuditSuccess {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum I64Expr {
     Literal(i64),
+    ArgCount,
     Local(usize),
     ClockNowMs,
     ClockElapsedMs {
@@ -1355,6 +1357,7 @@ fn emit_i64_exit_object(
             setsockopt: module.declare_func_in_func(socket_ids.setsockopt, builder.func),
         };
         let runtime_refs = I64RuntimeRefs {
+            args: Some(runtime_args),
             write: write_ref,
             read: read_ref,
             sleep: sleep_ref,
@@ -1453,7 +1456,6 @@ fn emit_i64_exit_object(
             &locals,
             &function_refs,
             runtime_refs,
-            Some(runtime_args),
             write_ref,
             &output_data_ids,
             &program.stmts,
@@ -1464,7 +1466,6 @@ fn emit_i64_exit_object(
             &locals,
             &function_refs,
             runtime_refs,
-            Some(runtime_args),
             write_ref,
             &output_data_ids,
             &program.body,
@@ -1776,6 +1777,7 @@ fn define_i64_function(
             setsockopt: module.declare_func_in_func(socket_ids.setsockopt, builder.func),
         };
         let runtime_refs = I64RuntimeRefs {
+            args: None,
             write: write_ref,
             read: read_ref,
             sleep: sleep_ref,
@@ -1889,7 +1891,6 @@ fn define_i64_function(
             &locals,
             &function_refs,
             runtime_refs,
-            None,
             write_ref,
             output_data_ids,
             &function.stmts,
@@ -1900,7 +1901,6 @@ fn define_i64_function(
             &locals,
             &function_refs,
             runtime_refs,
-            None,
             write_ref,
             output_data_ids,
             function.returns,
@@ -1937,7 +1937,6 @@ fn emit_i64_stmts(
     locals: &[Variable],
     function_refs: &[FuncRef],
     runtime_refs: I64RuntimeRefs,
-    runtime_args: Option<I64RuntimeArgs>,
     write_ref: FuncRef,
     output_data_ids: &[I64OutputData],
     stmts: &[I64Stmt],
@@ -1948,7 +1947,6 @@ fn emit_i64_stmts(
         locals,
         function_refs,
         runtime_refs,
-        runtime_args,
         write_ref,
         output_data_ids,
         stmts,
@@ -1969,7 +1967,6 @@ fn emit_i64_stmts_with_loop_targets(
     locals: &[Variable],
     function_refs: &[FuncRef],
     runtime_refs: I64RuntimeRefs,
-    runtime_args: Option<I64RuntimeArgs>,
     write_ref: FuncRef,
     output_data_ids: &[I64OutputData],
     stmts: &[I64Stmt],
@@ -1982,7 +1979,6 @@ fn emit_i64_stmts_with_loop_targets(
             locals,
             function_refs,
             runtime_refs,
-            runtime_args,
             write_ref,
             output_data_ids,
             stmt,
@@ -2000,7 +1996,6 @@ fn emit_i64_stmt_with_loop_targets(
     locals: &[Variable],
     function_refs: &[FuncRef],
     runtime_refs: I64RuntimeRefs,
-    runtime_args: Option<I64RuntimeArgs>,
     write_ref: FuncRef,
     output_data_ids: &[I64OutputData],
     stmt: &I64Stmt,
@@ -2092,13 +2087,15 @@ fn emit_i64_stmt_with_loop_targets(
             Ok(false)
         }
         I64Stmt::WriteArgCountLine { stream } => {
-            emit_i64_write_arg_count_line(
+            let count = emit_i64_arg_count(builder, runtime_refs)?;
+            emit_i64_write_i64_value(
                 builder,
-                runtime_args.ok_or_else(|| CraneliftBackendError::new("main argc is unavailable"))?,
                 runtime_refs,
                 write_ref,
                 module.target_config().pointer_type(),
                 *stream,
+                count,
+                true,
             )?;
             Ok(false)
         }
@@ -2110,7 +2107,9 @@ fn emit_i64_stmt_with_loop_targets(
             emit_i64_write_arg_line(
                 module,
                 builder,
-                runtime_args.ok_or_else(|| CraneliftBackendError::new("main argv is unavailable"))?,
+                runtime_refs
+                    .args
+                    .ok_or_else(|| CraneliftBackendError::new("main argv is unavailable"))?,
                 runtime_refs,
                 write_ref,
                 output_data_ids,
@@ -2190,7 +2189,6 @@ fn emit_i64_stmt_with_loop_targets(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 then_body,
@@ -2208,7 +2206,6 @@ fn emit_i64_stmt_with_loop_targets(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 else_body,
@@ -2246,7 +2243,6 @@ fn emit_i64_stmt_with_loop_targets(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 body,
@@ -2653,29 +2649,19 @@ fn emit_i64_write_i64_value(
     Ok(())
 }
 
-fn emit_i64_write_arg_count_line(
+fn emit_i64_arg_count(
     builder: &mut FunctionBuilder<'_>,
-    runtime_args: I64RuntimeArgs,
     runtime_refs: I64RuntimeRefs,
-    write_ref: FuncRef,
-    pointer_type: cranelift_codegen::ir::Type,
-    stream: OutputStream,
-) -> Result<(), CraneliftBackendError> {
-    let argc = builder.ins().sextend(types::I64, runtime_args.argc);
+) -> Result<Value, CraneliftBackendError> {
+    let args = runtime_refs
+        .args
+        .ok_or_else(|| CraneliftBackendError::new("main argc is unavailable"))?;
+    let argc = builder.ins().sextend(types::I64, args.argc);
     let one = builder.ins().iconst(types::I64, 1);
     let zero = builder.ins().iconst(types::I64, 0);
     let raw_count = builder.ins().isub(argc, one);
     let has_args = builder.ins().icmp_imm(IntCC::SignedGreaterThan, argc, 0);
-    let count = builder.ins().select(has_args, raw_count, zero);
-    emit_i64_write_i64_value(
-        builder,
-        runtime_refs,
-        write_ref,
-        pointer_type,
-        stream,
-        count,
-        true,
-    )
+    Ok(builder.ins().select(has_args, raw_count, zero))
 }
 
 fn emit_i64_write_arg_line(
@@ -3055,7 +3041,6 @@ fn emit_i64_exit_body(
     locals: &[Variable],
     function_refs: &[FuncRef],
     runtime_refs: I64RuntimeRefs,
-    runtime_args: Option<I64RuntimeArgs>,
     write_ref: FuncRef,
     output_data_ids: &[I64OutputData],
     body: &I64ExitBody,
@@ -3071,7 +3056,6 @@ fn emit_i64_exit_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &block.stmts,
@@ -3122,7 +3106,6 @@ fn emit_i64_exit_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &then_block.stmts,
@@ -3143,7 +3126,6 @@ fn emit_i64_exit_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &else_block.stmts,
@@ -3165,7 +3147,6 @@ fn emit_i64_value_body(
     locals: &[Variable],
     function_refs: &[FuncRef],
     runtime_refs: I64RuntimeRefs,
-    runtime_args: Option<I64RuntimeArgs>,
     write_ref: FuncRef,
     output_data_ids: &[I64OutputData],
     returns: usize,
@@ -3189,7 +3170,6 @@ fn emit_i64_value_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &block.stmts,
@@ -3264,7 +3244,6 @@ fn emit_i64_value_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &then_block.stmts,
@@ -3287,7 +3266,6 @@ fn emit_i64_value_body(
                 locals,
                 function_refs,
                 runtime_refs,
-                runtime_args,
                 write_ref,
                 output_data_ids,
                 &else_block.stmts,
@@ -3476,6 +3454,7 @@ fn emit_i64_expr(
             })?;
             Ok(builder.use_var(local))
         }
+        I64Expr::ArgCount => emit_i64_arg_count(builder, runtime_refs),
         I64Expr::ClockNowMs => Ok(emit_i64_clock_now_ms_expr(builder, runtime_refs)),
         I64Expr::ClockElapsedMs { start } => {
             emit_i64_clock_elapsed_ms_expr(builder, locals, function_refs, runtime_refs, start)
