@@ -84,8 +84,17 @@ historical main commit `b3149c5e9bf10a4a244b0d89c6e6cd804b47ae3f`, blob
 `e5ad22e48e4504d62de8ea343e58fd4c1e262cb4`. Its metadata freezes the SHA-256,
 `0.4.0` version, and 68-surface count; it is not release history.
 
-The current source contract is version `0.24.0` with 89 surfaces. Its changes
-from the byte-frozen 52-surface `0.1.0` accepted baseline include the five
+The current source contract is version `0.25.0` with 89 surfaces.
+The manifest and `axiom.toml` schema surfaces are now `0.2.2`. Each
+`workspace.members` entry must contain a non-whitespace character, as the
+compiler already requires. Replace a blank entry with a relative path or
+remove it. Both `[workspace]` without `members` and `members = []` remain
+valid. Paths can contain spaces. The schema lists Unicode White_Space
+explicitly so Rust and JavaScript validators agree on U+0085 and U+FEFF.
+This tighter schema requires a minor contract bump. The parser and its
+diagnostics are unchanged.
+
+Changes from the byte-frozen 52-surface `0.1.0` accepted baseline include the five
 Package Trust v1 schemas, nineteen additive base-contract schemas (Runtime Observability Evidence v1, HTTP Server v1, Compiler Scale Proof v1, Dynamic Aggregate ABI v1, Compiler Native Backend Runtime v1, Compiler Syntax Migration v1, Iteration Control v1, Filesystem v1, SQLite v1,
 Native Debug Status v1, Native Debugging v1, Provider ABI, Structured Concurrency v1, I/O Reactor v1, runtime crypto provider policy, HTTP
 client, runtime observability, Semantic MIR, runtime lifecycle, Runtime Associative Collections v1, target support, target
