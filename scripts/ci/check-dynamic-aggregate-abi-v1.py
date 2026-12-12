@@ -455,20 +455,17 @@ def execute_lifecycle(events: list[dict[str, Any]]) -> dict[str, Any]:
                     require(value["mutable"] is None, "ownership.use_while_mutably_borrowed")
                 else:
                     require(not value["shared"] and value["mutable"] is None, "ownership.mutation_while_borrowed")
-            elif op in {"borrow_shared", "borrow_mut"}:
+            elif op in {"borrow_shared", "borrow_mut", "end_borrow"}:
                 value = live(name or "")
                 borrow_id = event.get("borrow")
                 require(isinstance(borrow_id, str) and borrow_id, "ownership.borrow_id_required")
                 if op == "borrow_shared":
-                    require(value["mutable"] is None, "ownership.borrow_conflict")
+                    require(value["mutable"] is None and borrow_id not in value["shared"], "ownership.borrow_conflict")
                     value["shared"].add(borrow_id)
-                else:
+                elif op == "borrow_mut":
                     require(value["mutable"] is None and not value["shared"], "ownership.borrow_conflict")
                     value["mutable"] = borrow_id
-            elif op == "end_borrow":
-                value = live(name or "")
-                borrow_id = event.get("borrow")
-                if value["mutable"] == borrow_id:
+                elif value["mutable"] == borrow_id:
                     value["mutable"] = None
                 else:
                     require(borrow_id in value["shared"], "ownership.unknown_borrow")

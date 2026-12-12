@@ -244,6 +244,61 @@ class DynamicAggregateAbiContractTests(unittest.TestCase):
             "ownership.double_drop",
         )
 
+    def test_lifecycle_requires_an_id_to_end_a_borrow(self) -> None:
+        for fields in ({}, {"borrow": None}, {"borrow": ""}, {"borrow": 0}, {"borrow": []}, {"borrow": {}}):
+            with self.subTest(fields=fields):
+                result = checker.execute_lifecycle(
+                    [
+                        {"op": "create", "value": "owner"},
+                        {"op": "end_borrow", "value": "owner", **fields},
+                        {"op": "drop", "value": "owner"},
+                    ]
+                )
+                self.assertEqual(
+                    result,
+                    {"outcome": "rejected", "diagnostic": "ownership.borrow_id_required", "drop_order": []},
+                )
+
+    def test_lifecycle_rejects_duplicate_active_shared_borrow(self) -> None:
+        result = checker.execute_lifecycle(
+            [
+                {"op": "create", "value": "owner"},
+                {"op": "borrow_shared", "value": "owner", "borrow": "read"},
+                {"op": "borrow_shared", "value": "owner", "borrow": "read"},
+                {"op": "end_borrow", "value": "owner", "borrow": "read"},
+                {"op": "drop", "value": "owner"},
+            ]
+        )
+        self.assertEqual(result, {"outcome": "rejected", "diagnostic": "ownership.borrow_conflict", "drop_order": []})
+
+    def test_lifecycle_tracks_shared_borrows_until_each_id_ends(self) -> None:
+        events = [
+            {"op": "create", "value": "owner"},
+            {"op": "borrow_shared", "value": "owner", "borrow": "first"},
+            {"op": "borrow_shared", "value": "owner", "borrow": "second"},
+            {"op": "end_borrow", "value": "owner", "borrow": "first"},
+        ]
+        for event, diagnostic in [
+            ({"op": "drop", "value": "owner"}, "ownership.drop_while_borrowed"),
+            ({"op": "end_borrow", "value": "owner", "borrow": "first"}, "ownership.unknown_borrow"),
+            ({"op": "early_exit"}, "ownership.exit_with_live_borrow"),
+        ]:
+            with self.subTest(event=event):
+                self.assertEqual(
+                    checker.execute_lifecycle([*events, event]),
+                    {"outcome": "rejected", "diagnostic": diagnostic, "drop_order": []},
+                )
+        result = checker.execute_lifecycle(
+            [
+                *events,
+                {"op": "borrow_shared", "value": "owner", "borrow": "first"},
+                {"op": "end_borrow", "value": "owner", "borrow": "second"},
+                {"op": "end_borrow", "value": "owner", "borrow": "first"},
+                {"op": "early_exit"},
+            ]
+        )
+        self.assertEqual(result, {"outcome": "accepted", "diagnostic": "", "drop_order": ["owner"]})
+
     def test_lifecycle_rejects_owner_use_during_mutable_borrow(self) -> None:
         result = checker.execute_lifecycle(
             [
