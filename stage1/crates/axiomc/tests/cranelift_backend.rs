@@ -7976,6 +7976,81 @@ fn cranelift_backend_lowers_cli_args_at_runtime() {
 }
 
 #[cfg(not(windows))]
+fn build_arg_count_program(project: &Path, body: &str) -> Output {
+    write_std_cli_project(project);
+    fs::write(
+        project.join("src/main.ax"),
+        format!("import \"std/cli.ax\"\n\n{body}"),
+    )
+    .expect("write count expressions");
+    Command::new(env!("CARGO_BIN_EXE_axiomc"))
+        .arg("build")
+        .arg(project)
+        .args(["--backend", "cranelift", "--locked", "--offline", "--json"])
+        .output()
+        .expect("build argument count program")
+}
+
+#[cfg(not(windows))]
+#[test]
+fn cranelift_backend_uses_runtime_arg_count_in_integer_expressions() {
+    if which::which("cc").is_err() {
+        eprintln!("skipping cranelift backend smoke test because cc is unavailable");
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("argument count fixtures");
+    let statements = r#"let count: int = arg_count()
+let index: int = 0
+while index < count {
+index = index + 1
+}
+print index
+print arg_count() + 1
+"#;
+    for (label, body) in [
+        ("top", statements.to_string()),
+        (
+            "main",
+            format!("fn main(): int {{\n{statements}return 0\n}}\n"),
+        ),
+    ] {
+        let project = temp.path().join(label);
+        let build = build_arg_count_program(&project, &body);
+        assert!(build.status.success(), "{label}: {build:?}");
+        let payload: Value = serde_json::from_slice(&build.stdout).expect("build JSON");
+        assert_eq!(payload["lowering"]["direct_native_runtime"], true);
+        assert_eq!(payload["lowering"]["legacy_fallback_attempted"], false);
+        assert_eq!(payload["generated_rust"], Value::Null);
+        let binary = payload["binary"].as_str().expect("binary path");
+
+        for (args, expected) in [
+            (&[][..], "0\n1\n"),
+            (&[""][..], "1\n2\n"),
+            (&["a b", "--flag", "λ"][..], "3\n4\n"),
+        ] {
+            let run = Command::new(binary).args(args).output().expect("run count");
+            assert!(
+                run.status.success() && run.stderr.is_empty(),
+                "{label}: {run:?}"
+            );
+            assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{label}");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn cranelift_backend_rejects_arg_count_inside_a_helper_without_runtime_args() {
+    let temp = tempfile::tempdir().expect("argument count fixture");
+    let build = build_arg_count_program(
+        &temp.path().join("helper"),
+        "fn count(): int {\nreturn arg_count()\n}\nprint count()\n",
+    );
+    assert_runtime_lowering_required(&build, "argument count in a helper");
+}
+
+#[cfg(not(windows))]
 #[test]
 fn cranelift_backend_rejects_host_option_matches_with_unsupported_some_bodies() {
     let directory = tempfile::tempdir().expect("host option projects");
