@@ -17,6 +17,13 @@ make stage1-compiler-scale-proof-v1
 make stage1-compiler-scale-proof-v1-test
 ```
 
+Each JSON object has unique field names. The production proof row and both
+self-hosting rows for commands and rewriting each appear exactly once.
+Each row lists both proof targets in its
+`validatingCommand`. Use direct `make` invocations joined by `&&`. The two
+targets can share an invocation or run separately in either order. The
+checker reads those declarations without running them.
+
 These gates deliberately keep readiness blocked at `syntax_only`. They accept
 the current source-layout, boundary, small-spike, and direct-native subset
 evidence while rejecting any attempt to treat that evidence as a compiler-scale
