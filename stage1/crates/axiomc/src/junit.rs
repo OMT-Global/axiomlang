@@ -22,7 +22,7 @@ pub fn render_test_output(project: &Path, output: &TestOutput) -> String {
     let _ = writeln!(
         xml,
         "<testsuite name=\"axiomc test\" project=\"{}\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{:.3}\">",
-        escape_xml(&project.display().to_string()),
+        escape_attribute(&project.display().to_string()),
         cases.len(),
         failures,
         output.skipped,
@@ -39,9 +39,9 @@ fn render_case(xml: &mut String, case: &TestCaseResult) {
     let _ = writeln!(
         xml,
         "  <testcase classname=\"{}\" name=\"{}\" file=\"{}\" time=\"{:.3}\">",
-        escape_xml(&case.package_root),
-        escape_xml(&case.name),
-        escape_xml(&case.entry),
+        escape_attribute(&case.package_root),
+        escape_attribute(&case.name),
+        escape_attribute(&case.entry),
         case.duration_ms as f64 / 1000.0,
     );
     if !case.ok {
@@ -58,29 +58,37 @@ fn render_case(xml: &mut String, case: &TestCaseResult) {
         let _ = writeln!(
             xml,
             "    <failure type=\"{}\" message=\"{}\">{}</failure>",
-            escape_xml(kind),
-            escape_xml(message),
-            escape_xml(&case.stderr),
+            escape_attribute(kind),
+            escape_attribute(message),
+            escape_text(&case.stderr),
         );
     }
     if !case.stdout.is_empty() {
         let _ = writeln!(
             xml,
             "    <system-out>{}</system-out>",
-            escape_xml(&case.stdout)
+            escape_text(&case.stdout)
         );
     }
     if !case.stderr.is_empty() && case.ok {
         let _ = writeln!(
             xml,
             "    <system-err>{}</system-err>",
-            escape_xml(&case.stderr)
+            escape_text(&case.stderr)
         );
     }
     xml.push_str("  </testcase>\n");
 }
 
-fn escape_xml(value: &str) -> String {
+fn escape_attribute(value: &str) -> String {
+    escape_xml(value, true)
+}
+
+fn escape_text(value: &str) -> String {
+    escape_xml(value, false)
+}
+
+fn escape_xml(value: &str, in_attribute: bool) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         if !is_xml_char(character) {
@@ -88,6 +96,11 @@ fn escape_xml(value: &str) -> String {
             continue;
         }
         match character {
+            // XML readers normalize literal CRs everywhere, and tabs and
+            // line feeds in attributes. References preserve the original values.
+            '\r' => escaped.push_str("&#13;"),
+            '\t' if in_attribute => escaped.push_str("&#9;"),
+            '\n' if in_attribute => escaped.push_str("&#10;"),
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
@@ -137,6 +150,33 @@ mod tests {
     }
 
     #[test]
+    fn xml_readers_can_distinguish_names_and_preserve_failure_details() {
+        for (separator, reference) in [(" ", " "), ("\t", "&#9;"), ("\n", "&#10;"), ("\r", "&#13;")]
+        {
+            let mut xml = String::new();
+            let name = format!("same{separator}name");
+            super::render_case(&mut xml, &case(&name, true, "", ""));
+            assert!(xml.contains(&format!("name=\"same{reference}name\"")));
+            assert!(xml.contains(&format!("file=\"src/same{reference}name.ax\"")));
+        }
+
+        let mut xml = String::new();
+        let mut failed = case("source", false, "a\tb\n", "one\r\ntwo\r");
+        failed.package_root = "pkg\troot".to_string();
+        failed.error = Some(axiomc::diagnostics::Diagnostic::new(
+            "bad\ninput",
+            "first\r\nsecond\t<&",
+        ));
+        super::render_case(&mut xml, &failed);
+        assert!(xml.contains("classname=\"pkg&#9;root\""));
+        assert!(
+            xml.contains("type=\"bad&#10;input\" message=\"first&#13;&#10;second&#9;&lt;&amp;\"")
+        );
+        assert!(xml.contains(">one&#13;\ntwo&#13;</failure>"));
+        assert!(xml.contains("<system-out>a\tb\n</system-out>"));
+    }
+
+    #[test]
     fn report_is_sorted_and_escapes_xml() {
         let output = TestOutput {
             backend: NativeBackendKind::Cranelift,
@@ -153,8 +193,8 @@ mod tests {
             duration_ms: 25,
         };
 
-        let xml = render_test_output(Path::new("project<&"), &output);
-        assert!(xml.contains("project=\"project&lt;&amp;\""));
+        let xml = render_test_output(Path::new("project<&\t"), &output);
+        assert!(xml.contains("project=\"project&lt;&amp;&#9;\""));
         assert!(xml.contains("failures=\"1\""));
         assert!(xml.find("name=\"a_case\"").unwrap() < xml.find("name=\"z_case\"").unwrap());
         assert!(xml.contains("value &lt; 2 &amp; 3"));
