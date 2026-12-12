@@ -30,7 +30,7 @@ use std::env;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
@@ -989,7 +989,14 @@ pub fn run_project_report_with_options(
     let started = Instant::now();
     let (_, built, build_output_dir) = prepare_run_project(project_root, options)?;
     let output = command_for_build_output(&built.binary, build_output_dir)
-        .and_then(|mut command| command.args(&options.args).output())
+        .and_then(|mut command| {
+            // Captured output hides prompts. Keep EOF on an interactive terminal,
+            // but pass redirected files and pipes through to the program.
+            if !io::stdin().is_terminal() {
+                command.stdin(Stdio::inherit());
+            }
+            command.args(&options.args).output()
+        })
         .map_err(|err| {
             Diagnostic::new("run", format!("failed to execute {}: {err}", built.binary))
         })?;
