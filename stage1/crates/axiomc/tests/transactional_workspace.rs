@@ -268,14 +268,36 @@ fn abort_uses_retained_root_descriptor_after_worktree_path_is_replaced() {
         .write("created.txt", b"created")
         .expect("create untracked file");
 
+    // A rollback against the old pathname could appear to succeed if the
+    // source were clean. Preserve both tracked and untracked user changes.
+    fs::write(source.join("allowed.txt"), b"source edit").unwrap();
+    git(&source, &["add", "allowed.txt"]);
+    let parent_directory = std::env::current_dir().unwrap();
+    fs::write(source.join("local.txt"), b"untracked").unwrap();
+    let before = git(&source, &["status", "--porcelain=v1"]);
     fs::rename(&worktree, &moved_worktree).expect("move checked-out worktree");
     symlink(&source, &worktree).expect("replace worktree pathname with source symlink");
 
     transaction
         .abort()
         .expect("rollback through retained descriptor");
+    assert_eq!(std::env::current_dir().unwrap(), parent_directory);
 
-    assert_eq!(fs::read(source.join("allowed.txt")).unwrap(), b"original");
+    assert_eq!(
+        fs::read(source.join("allowed.txt")).unwrap(),
+        b"source edit"
+    );
+    assert_eq!(fs::read(source.join("local.txt")).unwrap(), b"untracked");
+    assert_eq!(git(&source, &["status", "--porcelain=v1"]), before);
+    assert!(!source.join(".axiom-transaction.json").exists());
+    let journal: Value =
+        serde_json::from_slice(&fs::read(moved_worktree.join(".axiom-transaction.json")).unwrap())
+            .unwrap();
+    assert_eq!(journal["phase"], "aborted");
+    assert_eq!(journal["rollback_result"], "restored_to_base_sha");
+    let last = journal["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["operation"], "rollback");
+    assert_eq!(last["result"], "succeeded");
     assert_eq!(
         fs::read(moved_worktree.join("allowed.txt")).unwrap(),
         b"original"

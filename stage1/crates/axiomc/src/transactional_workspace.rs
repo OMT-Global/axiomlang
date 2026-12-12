@@ -667,34 +667,45 @@ impl TransactionalWorkspace {
         ) {
             return Err("transaction is already terminal".into());
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let root = descriptor_path(&self.root_dir);
         #[cfg(not(unix))]
         let root = PathBuf::from(&self.state.worktree);
-        git(&root, &["reset", "--hard", &self.state.base_sha])?;
-        git(
-            &root,
-            &[
-                "clean",
-                "-fd",
-                "--exclude",
-                STATE_FILE,
-                "--exclude",
-                LEASE_FILE,
-            ],
-        )?;
+        #[cfg(not(target_os = "macos"))]
+        let run_git = |args: &[&str]| git(&root, args);
+        #[cfg(target_os = "macos")]
+        let run_git = |args: &[&str]| git_in_retained_directory(&self.root_dir, args);
+
+        run_git(&["reset", "--hard", &self.state.base_sha])?;
+        run_git(&[
+            "clean",
+            "-fd",
+            "--exclude",
+            STATE_FILE,
+            "--exclude",
+            LEASE_FILE,
+        ])?;
+
+        // Only the read-only fingerprint walk needs a pathname on macOS.
+        // The Git commands above never use a reconstructed worktree path.
+        #[cfg(target_os = "macos")]
+        let root = retained_directory_path(&self.root_dir)?;
+        let authorized = authorized_path_fingerprint_cache(&root, &self.state.policy)?;
+        let head = run_git(&["rev-parse", "HEAD"])?;
+        let scoped =
+            policy_scoped_fingerprint_from_head(head.trim(), &self.state.policy, &authorized)?;
+        let unscoped = unscoped_workspace_fingerprint(&root, &self.state.policy)?;
+        #[cfg(target_os = "macos")]
+        if retained_directory_path(&self.root_dir)? != root {
+            return Err("transaction directory moved during rollback verification".into());
+        }
+
         self.state.phase = TransactionPhase::Aborted;
         self.state.rollback_result = Some("restored_to_base_sha".into());
         self.state.pending_effect = None;
-        self.state.authorized_path_fingerprints =
-            authorized_path_fingerprint_cache(&root, &self.state.policy)?;
-        self.state.workspace_fingerprint = policy_scoped_fingerprint(
-            &root,
-            &self.state.policy,
-            &self.state.authorized_path_fingerprints,
-        )?;
-        self.state.unscoped_workspace_fingerprint =
-            unscoped_workspace_fingerprint(&root, &self.state.policy)?;
+        self.state.authorized_path_fingerprints = authorized;
+        self.state.workspace_fingerprint = scoped;
+        self.state.unscoped_workspace_fingerprint = unscoped;
         self.record("rollback", &self.state.base_sha.clone(), "succeeded")
     }
 
@@ -1283,7 +1294,7 @@ fn open_root_directory(root: &Path) -> Result<File, String> {
         .map_err(|error| format!("cannot safely open transaction worktree root: {error}"))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn descriptor_path(root: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()))
 }
@@ -1855,10 +1866,58 @@ fn parse_optional_digest(value: Option<&str>) -> Option<String> {
     value.filter(|value| *value != "-").map(str::to_owned)
 }
 
+#[cfg(target_os = "macos")]
+fn git_in_retained_directory(root: &File, args: &[&str]) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+
+    let fd = root.as_raw_fd();
+    let mut command = Command::new("git");
+    command.args(args);
+    // SAFETY: root stays open through spawn. Only the child changes its
+    // working directory, using async-signal-safe fchdir before close-on-exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(fd) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    git_output(&mut command)
+}
+
+#[cfg(target_os = "macos")]
+fn retained_directory_path(root: &File) -> Result<PathBuf, String> {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::MetadataExt;
+
+    let mut buffer = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes into this live buffer.
+    if unsafe { libc::fcntl(root.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return Err(format!(
+            "cannot locate transaction root: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let end = buffer
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or("unterminated transaction path")?;
+    let path = PathBuf::from(OsStr::from_bytes(&buffer[..end]));
+    let retained = root.metadata().map_err(|e| e.to_string())?;
+    let current = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if (retained.dev(), retained.ino()) != (current.dev(), current.ino()) {
+        return Err("transaction root changed during rollback verification".into());
+    }
+    Ok(path)
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
+    git_output(Command::new("git").args(args).current_dir(dir))
+}
+
+fn git_output(command: &mut Command) -> Result<String, String> {
+    let output = command
         .output()
         .map_err(|e| format!("cannot execute git: {e}"))?;
     if !output.status.success() {
