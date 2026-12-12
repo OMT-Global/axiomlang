@@ -22,17 +22,34 @@ CAPABILITY_IDS = {"async", "clock", "crypto", "env", "ffi", "fs", "fs:write", "n
 
 
 def embedded_sources():
-    source = STDLIB.read_text(encoding="utf-8")
-    table = source[source.index("const STDLIB_SOURCES") :]
-    pattern = re.compile(r'^    \(\s*"([^"]+\.ax)"\s*,(.*?)(?=^    \(|^\];)', re.MULTILINE | re.DOTALL)
+    tokens = rust_tokens(STDLIB.read_text(encoding="utf-8"))
+    header = rust_tokens("const STDLIB_SOURCES: &[(&str, &str)] = &[")
+    starts = [i + len(header) for i in range(len(tokens)) if tokens[i:i + len(header)] == header]
+    require(len(starts) == 1, "expected a single STDLIB_SOURCES table")
+    start = starts[0]
+    end = tokens.index(("punctuation", "]"), start)
+    require(tokens[end + 1:end + 2] == [("punctuation", ";")], "invalid STDLIB_SOURCES terminator")
+
     modules = {}
-    for name, body in pattern.findall(table):
-        include = re.search(r'include_str!\("([^"]+)"\)', body)
-        if include:
-            modules[name] = (STDLIB.parent / include.group(1)).read_text(encoding="utf-8")
-            continue
-        literals = re.findall(r'"((?:\\.|[^"\\])*)"', body, re.DOTALL)
-        modules[name] = "".join(bytes(literal, "utf-8").decode("unicode_escape") for literal in literals)
+    for row in split_rust_match_arms(tokens[start:end]):
+        require(
+            len(row) >= 5 and punctuation_value(row[0]) == "(" and punctuation_value(row[-1]) == ")"
+            and row[1][0] == "string" and row[1][1].endswith(".ax") and punctuation_value(row[2]) == ",",
+            "invalid embedded stdlib entry",
+        )
+        name = row[1][1]
+        # stdlib_source_for selects the first match. Never silently replace it with a later row.
+        require(name not in modules, f"duplicate embedded stdlib module: {name}")
+        body = row[3:-1]
+        if punctuation_value(body[-1]) == ",":
+            body = body[:-1]
+        if len(body) == 1 and body[0][0] in {"string", "escaped_string"}:
+            modules[name] = bytes(body[0][1], "utf-8").decode("unicode_escape")
+        elif (len(body) == 5 and body[:3] == rust_tokens("include_str!(")
+              and body[3][0] == "string" and punctuation_value(body[4]) == ")"):
+            modules[name] = (STDLIB.parent / body[3][1]).read_text(encoding="utf-8")
+        else:
+            raise ValueError(f"unsupported embedded stdlib source: {name}")
     return modules
 
 
@@ -46,7 +63,7 @@ def signatures(module_source):
 
 
 def rust_tokens(source):
-    """Tokenize the constrained Rust capability function with literal context."""
+    """Tokenize the constrained bootstrap Rust tables with literal context."""
     tokens = []
     index = 0
     while index < len(source):
