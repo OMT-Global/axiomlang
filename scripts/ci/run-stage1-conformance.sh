@@ -4,7 +4,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-report="$(mktemp "${TMPDIR:-/tmp}/axiom-stage1-conformance-cranelift.XXXXXX.json")"
+report="$(mktemp "${TMPDIR:-/tmp}/axiom-stage1-conformance-cranelift.XXXXXX")"
+trap 'rm -f -- "$report"' EXIT
+
 if ! cargo run --manifest-path stage1/Cargo.toml -p axiomc -- test --conformance --backend cranelift --json >"$report"; then
   cat "$report" >&2
   exit 1
