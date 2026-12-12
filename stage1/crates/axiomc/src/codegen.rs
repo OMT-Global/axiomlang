@@ -1376,9 +1376,8 @@ fn axiom_capability_audit(intrinsic: &str, capability: &str, arg_summary: &str, 
     out.push_str("    axiom_runtime_error(\"assertion\", &message)\n");
     out.push_str("}\n\n");
     out.push_str("#[allow(dead_code)]\n");
-    out.push_str("fn axiom_json_parse_int(text: String) -> Option<i64> {\n");
-    out.push_str("    text.trim().parse::<i64>().ok()\n");
-    out.push_str("}\n\n");
+    out.push_str(include_str!("stdlib/json_scalar.rs"));
+    out.push('\n');
     out.push_str("#[allow(dead_code)]\n");
     out.push_str("fn axiom_json_parse_bool(text: String) -> Option<bool> {\n");
     out.push_str("    match text.trim() {\n");
@@ -1425,7 +1424,7 @@ fn axiom_capability_audit(intrinsic: &str, capability: &str, arg_summary: &str, 
     out.push_str("#[allow(dead_code)]\n");
     out.push_str("fn axiom_json_skip_ws(text: &str, mut index: usize) -> usize {\n");
     out.push_str("    let bytes = text.as_bytes();\n");
-    out.push_str("    while index < bytes.len() && bytes[index].is_ascii_whitespace() {\n");
+    out.push_str("    while index < bytes.len() && axiom_json_whitespace(char::from(bytes[index])) {\n");
     out.push_str("        index += 1;\n");
     out.push_str("    }\n");
     out.push_str("    index\n");
@@ -1492,7 +1491,8 @@ fn axiom_capability_audit(intrinsic: &str, capability: &str, arg_summary: &str, 
     out.push_str("        let value_start = axiom_json_skip_ws(text, index + 1);\n");
     out.push_str("        let value_end = axiom_json_scan_value_end(text, value_start)?;\n");
     out.push_str("        if found_key == key {\n");
-    out.push_str("            return Some(text[value_start..value_end].trim().to_string());\n");
+    out.push_str("            let value = &text[value_start..value_end];\n");
+    out.push_str("            return Some(value.trim_matches(axiom_json_whitespace).to_owned());\n");
     out.push_str("        }\n");
     out.push_str("        index = axiom_json_skip_ws(text, value_end);\n");
     out.push_str("        match bytes.get(index).copied()? {\n");

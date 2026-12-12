@@ -1,13 +1,12 @@
 //! Bounded JSON scalar parsing and string rendering shared by native lowering.
 
+pub(crate) use crate::stdlib::json_scalar::axiom_json_parse_int as json_parse_int;
+use crate::stdlib::json_scalar::axiom_json_whitespace;
+
 pub(crate) const JSON_MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const JSON_MAX_DEPTH: usize = 128;
 pub(crate) const JSON_MAX_COLLECTION_ITEMS: usize = 100_000;
 pub(crate) const JSON_MAX_NUMBER_DIGITS: usize = 1_024;
-
-pub(crate) fn json_parse_int(text: &str) -> Option<i64> {
-    text.trim().parse::<i64>().ok()
-}
 
 pub(crate) fn json_parse_bool(text: &str) -> Option<bool> {
     match text.trim() {
@@ -74,7 +73,7 @@ pub(crate) fn json_parse_string(text: &str) -> Option<String> {
 
 pub(crate) fn json_skip_ws(text: &str, mut index: usize) -> usize {
     let bytes = text.as_bytes();
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+    while index < bytes.len() && axiom_json_whitespace(char::from(bytes[index])) {
         index += 1;
     }
     index
@@ -145,7 +144,8 @@ pub(crate) fn json_object_field(text: &str, key: &str) -> Option<String> {
         let value_start = json_skip_ws(text, index + 1);
         let value_end = json_scan_value_end(text, value_start)?;
         if found_key == key {
-            return Some(text[value_start..value_end].trim().to_string());
+            let value = &text[value_start..value_end];
+            return Some(value.trim_matches(axiom_json_whitespace).to_owned());
         }
         index = json_skip_ws(text, value_end);
         match bytes.get(index).copied()? {
