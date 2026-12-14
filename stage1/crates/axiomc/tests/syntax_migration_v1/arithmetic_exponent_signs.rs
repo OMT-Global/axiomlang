@@ -1,6 +1,7 @@
-//! Issue #1760: `-` after an identifier ending in `e`/`E` is subtraction, and
-//! both exponent signs of a float literal stay part of the literal. Compiled as
-//! a module of the `syntax_migration_v1` test target.
+//! Issue #1760: `-` after an identifier or integer-literal suffix ending in
+//! `e`/`E` is subtraction, and both exponent signs of a float literal stay
+//! part of the literal. Compiled as a module of the `syntax_migration_v1` test
+//! target.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,28 @@ fn subtraction_after_identifiers_ending_in_e_with_any_spacing() {
         String::from_utf8_lossy(&output.stdout),
         "2\n2\n8\n3\n3\n16\n1\n"
     );
+}
+
+#[test]
+fn subtraction_after_integer_literals_whose_suffix_ends_in_e() {
+    // `isize` and `usize` end in `e` too, so `7isize-2isize` must not scan the
+    // `e-2` as an exponent (found in review of #1800, alongside #1659).
+    let output = run(concat!(
+        "let a: isize = 7isize-2isize\n",
+        "let b: isize = 7isize - 2isize\n",
+        "let c: isize = (7isize)-2isize\n",
+        "let d: usize = 7usize-2usize\n",
+        "print a\n",
+        "print b\n",
+        "print c\n",
+        "print d\n",
+    ));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n5\n5\n5\n");
 }
 
 #[test]
