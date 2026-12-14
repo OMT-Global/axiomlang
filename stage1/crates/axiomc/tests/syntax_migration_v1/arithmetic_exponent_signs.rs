@@ -1,5 +1,6 @@
 //! Issue #1760: `-` after an identifier ending in `e`/`E` is subtraction, and
-//! both exponent signs of a float literal stay part of the literal.
+//! both exponent signs of a float literal stay part of the literal. Compiled as
+//! a module of the `syntax_migration_v1` test target.
 
 use std::fs;
 use std::path::{Path, PathBuf};
