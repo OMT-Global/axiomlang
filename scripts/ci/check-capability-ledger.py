@@ -542,6 +542,7 @@ def validate_docs(root: Path, docs: list[str], ledger: dict[str, Any]) -> list[s
         # Validate visible numeric inventory claims as well as the hidden marker.
         # Markdown wrapping must not hide a stale count from the docs gate.
         inventory_claims = {
+            "commands": r"\b(\d+)\s+commands\b",
             "stdlibModules": r"\b(\d+)\s+(?:synthetic\s+)?(?:standard-library|stdlib)\s+modules\b",
             "stdlibFunctions": r"\b(\d+)\s+exported\s+functions\b",
         }

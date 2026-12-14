@@ -198,4 +198,72 @@ assert code != 0 and any("checked capability ledger is stale" in error for error
 print("cache classification sunset: present static_spike pass; absent stale-cache, unknown, missing-required, phantom, and promotion fail closed")
 PY
 
+# The language-snapshot prose command count must match the DERIVED ledger count,
+# not a hardcoded total; wrapped lines and unrelated numbers are tolerated, and
+# an unchanged marker must not mask a stale prose count.
+python3 - "$checker" "$snapshot" "$tmpdir" <<'PY'
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("capability_ledger_commands", sys.argv[1])
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+ledger = json.loads(Path(sys.argv[2]).read_text())
+root = Path(sys.argv[3])
+marker = checker.expected_doc_marker(ledger)
+commands = ledger["summary"]["commands"]
+modules = ledger["summary"]["stdlibModules"]
+functions = ledger["summary"]["stdlibFunctions"]
+for text, valid in [
+    (f"Its compiler-derived counts cover\n{commands} commands, {modules} stdlib modules with {functions} exported functions.", True),
+    (f"Its compiler-derived counts cover\n{commands - 1} commands, {modules} stdlib modules with {functions} exported functions.", False),
+    (f"counts cover\n{commands - 1}\ncommands and {modules} stdlib modules.", False),
+    (f"counts cover\n{commands}\ncommands and {modules} stdlib modules.", True),
+    (f"{commands} commands; {functions} exported functions; 9 manifest capabilities; see issues/1253.", True),
+    (f"The marker stays current while prose drifts: {commands + 1} commands.", False),
+]:
+    (root / "command-inventory.md").write_text(marker + "\n" + text)
+    errors = checker.validate_docs(root, ["command-inventory.md"], ledger)
+    assert bool(errors) is not valid, (text, errors)
+    if not valid:
+        assert any("stale commands prose count" in error for error in errors), errors
+PY
+
+# CLI-level reproduction: README prose 32 -> 31 alone must fail --check-docs.
+cp README.md "$tmpdir/stale-commands-doc.md"
+python3 - "$tmpdir/stale-commands-doc.md" "$snapshot" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+ledger = json.loads(Path(sys.argv[2]).read_text())
+commands = ledger["summary"]["commands"]
+text = path.read_text(encoding="utf-8")
+assert f"{commands} commands" in text
+path.write_text(text.replace(f"{commands} commands", f"{commands - 1} commands", 1), encoding="utf-8")
+PY
+if python3 "$checker" --check-docs --docs "$tmpdir/stale-commands-doc.md" --json >"$tmpdir/stale-commands-report.json"; then
+  echo "expected stale command-count prose to fail" >&2
+  exit 1
+fi
+grep -Fq "stale commands prose count" "$tmpdir/stale-commands-report.json"
+
+# Positive control: the unmutated README copy passes; without --check-docs the
+# docs gate stays out of scope entirely.
+cp README.md "$tmpdir/current-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/current-doc.md" --json >"$tmpdir/current-doc-report.json"
+python3 "$checker" --json >"$tmpdir/no-docs-report.json"
+python3 - "$tmpdir/current-doc-report.json" "$tmpdir/no-docs-report.json" <<'PY'
+import json
+import sys
+
+current = json.load(open(sys.argv[1], encoding="utf-8"))
+assert current["ok"] is True and current["docsChecked"] is True, current
+no_docs = json.load(open(sys.argv[2], encoding="utf-8"))
+assert no_docs["ok"] is True and no_docs["docsChecked"] is False, no_docs
+PY
+
 echo "capability ledger regression cases passed"
