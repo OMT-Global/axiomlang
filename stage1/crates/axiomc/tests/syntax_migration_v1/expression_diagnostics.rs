@@ -1,6 +1,7 @@
 //! Issue #1786: common expression mistakes get a targeted parse diagnostic
 //! with a span and a stable code instead of "invalid identifier" or a
-//! tuple-index type error.
+//! tuple-index type error. Compiled as a module of the `syntax_migration_v1`
+//! test target.
 use axiomc::syntax;
 use std::path::Path;
 
