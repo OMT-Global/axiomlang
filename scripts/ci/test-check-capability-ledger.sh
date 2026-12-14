@@ -222,7 +222,7 @@ for text, valid in [
     (f"counts cover\n{commands - 1}\ncommands and {modules} stdlib modules.", False),
     (f"counts cover\n{commands}\ncommands and {modules} stdlib modules.", True),
     (f"{commands} commands; {functions} exported functions; 9 manifest capabilities; see issues/1253.", True),
-    (f"The marker stays current while prose drifts: {commands + 1} commands.", False),
+    (f"The marker stays current while prose drifts: counts cover {commands + 1} commands.", False),
 ]:
     (root / "command-inventory.md").write_text(marker + "\n" + text)
     errors = checker.validate_docs(root, ["command-inventory.md"], ledger)
@@ -265,5 +265,82 @@ assert current["ok"] is True and current["docsChecked"] is True, current
 no_docs = json.load(open(sys.argv[2], encoding="utf-8"))
 assert no_docs["ok"] is True and no_docs["docsChecked"] is False, no_docs
 PY
+
+# Command-count scoping: only inventory prose is an inventory claim. Actual
+# README copies exercise the false positive and the stale-plus-unrelated combo.
+cp README.md "$tmpdir/usage-note-doc.md"
+printf '\n## Usage note\n\nRun 2 commands to check the example.\n' >>"$tmpdir/usage-note-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/usage-note-doc.md" --json >"$tmpdir/usage-note-report.json"
+python3 - "$tmpdir/usage-note-report.json" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["ok"] is True, report
+PY
+
+cp README.md "$tmpdir/unrelated-run-doc.md"
+printf '\n## Usage note\n\nRun 32 commands to check the example.\n' >>"$tmpdir/unrelated-run-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/unrelated-run-doc.md" --json >"$tmpdir/unrelated-run-report.json"
+python3 - "$tmpdir/unrelated-run-report.json" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["ok"] is True, report
+PY
+
+# A stale inventory count plus an unrelated "Run 32 commands" section must still
+# fail on the inventory claim, and only on it.
+cp README.md "$tmpdir/stale-plus-unrelated-doc.md"
+python3 - "$tmpdir/stale-plus-unrelated-doc.md" "$snapshot" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+ledger = json.loads(Path(sys.argv[2]).read_text())
+commands = ledger["summary"]["commands"]
+text = path.read_text(encoding="utf-8")
+assert f"{commands} commands" in text
+text = text.replace(f"{commands} commands", f"{commands - 1} commands", 1)
+path.write_text(text + "\n## Usage note\n\nRun 32 commands to check the example.\n", encoding="utf-8")
+PY
+if python3 "$checker" --check-docs --docs "$tmpdir/stale-plus-unrelated-doc.md" --json >"$tmpdir/stale-plus-unrelated-report.json"; then
+  echo "expected stale inventory plus unrelated section to fail" >&2
+  exit 1
+fi
+python3 - "$tmpdir/stale-plus-unrelated-report.json" "$snapshot" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+ledger = json.loads(open(sys.argv[2], encoding="utf-8").read())
+commands = ledger["summary"]["commands"]
+assert report["ok"] is False, report
+assert len(report["errors"]) == 1, report
+assert f"stale commands prose count {commands - 1}; expected {commands}" in report["errors"][0], report
+PY
+
+# Wrapped stale inventory count on an actual README copy must still fail.
+cp README.md "$tmpdir/wrapped-stale-doc.md"
+python3 - "$tmpdir/wrapped-stale-doc.md" "$snapshot" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+ledger = json.loads(Path(sys.argv[2]).read_text())
+commands = ledger["summary"]["commands"]
+text = path.read_text(encoding="utf-8")
+old = f"counts cover\n{commands} commands"
+assert old in text
+path.write_text(text.replace(old, f"counts cover\n{commands - 1}\ncommands", 1), encoding="utf-8")
+PY
+if python3 "$checker" --check-docs --docs "$tmpdir/wrapped-stale-doc.md" --json >"$tmpdir/wrapped-stale-report.json"; then
+  echo "expected wrapped stale inventory count to fail" >&2
+  exit 1
+fi
+grep -Fq "stale commands prose count" "$tmpdir/wrapped-stale-report.json"
 
 echo "capability ledger regression cases passed"

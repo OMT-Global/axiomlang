@@ -542,7 +542,6 @@ def validate_docs(root: Path, docs: list[str], ledger: dict[str, Any]) -> list[s
         # Validate visible numeric inventory claims as well as the hidden marker.
         # Markdown wrapping must not hide a stale count from the docs gate.
         inventory_claims = {
-            "commands": r"\b(\d+)\s+commands\b",
             "stdlibModules": r"\b(\d+)\s+(?:synthetic\s+)?(?:standard-library|stdlib)\s+modules\b",
             "stdlibFunctions": r"\b(\d+)\s+exported\s+functions\b",
         }
@@ -554,6 +553,24 @@ def validate_docs(root: Path, docs: list[str], ledger: dict[str, Any]) -> list[s
                         f"{relative}: stale {field} prose count "
                         f"{match.group(1)}; expected {expected}"
                     )
+        # Command-count claims are inventory prose only ("counts cover N
+        # commands" or "N commands, M stdlib modules"); unrelated instructions
+        # such as "Run 2 commands" are not inventory claims. Wrapping is
+        # tolerated, and a current marker cannot mask a stale inventory count.
+        expected_commands = ledger["summary"]["commands"]
+        command_claim_patterns = [
+            r"\bcounts\s+cover\s+(\d+)\s+commands\b",
+            r"\b(\d+)\s+commands\s*,\s*(\d+)\s+(?:synthetic\s+)?(?:standard-library|stdlib)\s+modules\b",
+        ]
+        command_errors = set()
+        for pattern in command_claim_patterns:
+            for match in re.finditer(pattern, text, re.IGNORECASE):
+                if int(match.group(1)) != expected_commands:
+                    command_errors.add(
+                        f"{relative}: stale commands prose count "
+                        f"{match.group(1)}; expected {expected_commands}"
+                    )
+        errors.extend(sorted(command_errors))
         for line_number, line in enumerate(text.splitlines(), start=1):
             references = {
                 int(issue)
