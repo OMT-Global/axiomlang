@@ -4582,7 +4582,13 @@ return 1
     let audit_log = project.join("native-fs-create-link-audit.jsonl");
     let output = Command::new(env!("CARGO_BIN_EXE_axiomc"))
         .env("AXIOM_HOST_AUDIT_LOG", &audit_log)
-        .args(["build", project.to_str().unwrap(), "--json"])
+        .args([
+            "build",
+            project.to_str().unwrap(),
+            "--backend",
+            "cranelift",
+            "--json",
+        ])
         .output()
         .expect("build create/link metadata fixture");
     assert!(
