@@ -1,12 +1,12 @@
 fn describe(value: Option<int>): string {
-match value {
-Some(byte) {
-return "some " + json_stringify_int(byte)
-}
-None {
-return "none"
-}
-}
+    match value {
+        Some(byte) {
+            return "some " + json_stringify_int(byte)
+        }
+        None {
+            return "none"
+        }
+    }
 }
 
 let ascii: string = "Ab"
