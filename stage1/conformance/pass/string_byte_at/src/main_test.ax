@@ -18,3 +18,28 @@ let snowman: string = "a☃"
 print json_stringify_int(len(snowman))
 print describe(string_byte_at(snowman, 1))
 print describe(string_byte_at(snowman, 3))
+
+let four_byte: string = "😀Z"
+print json_stringify_int(len(four_byte))
+print describe(string_byte_at(four_byte, 0))
+print describe(string_byte_at(four_byte, 1))
+print describe(string_byte_at(four_byte, 2))
+print describe(string_byte_at(four_byte, 3))
+print describe(string_byte_at(four_byte, 4))
+print describe(string_byte_at(four_byte, 0 - 1))
+print describe(string_byte_at(four_byte, 5))
+
+let composed: string = "é"
+print json_stringify_int(len(composed))
+print describe(string_byte_at(composed, 0))
+print describe(string_byte_at(composed, 1))
+print describe(string_byte_at(composed, 0 - 1))
+print describe(string_byte_at(composed, 2))
+
+let decomposed: string = "é"
+print json_stringify_int(len(decomposed))
+print describe(string_byte_at(decomposed, 0))
+print describe(string_byte_at(decomposed, 1))
+print describe(string_byte_at(decomposed, 2))
+print describe(string_byte_at(decomposed, 0 - 1))
+print describe(string_byte_at(decomposed, 3))
