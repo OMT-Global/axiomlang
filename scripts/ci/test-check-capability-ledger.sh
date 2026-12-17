@@ -231,20 +231,30 @@ for text, valid in [
         assert any("stale commands prose count" in error for error in errors), errors
 PY
 
-# CLI-level reproduction: README prose 32 -> 31 alone must fail --check-docs.
-cp README.md "$tmpdir/stale-commands-doc.md"
-python3 - "$tmpdir/stale-commands-doc.md" "$snapshot" <<'PY'
+# Mutate the inventory, never an unrelated instruction with the same count.
+stale_command_claim() {
+  python3 - "$1" "$snapshot" "$2" <<'PYRUN'
 import json
+import re
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
-ledger = json.loads(Path(sys.argv[2]).read_text())
-commands = ledger["summary"]["commands"]
+commands = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["summary"]["commands"]
 text = path.read_text(encoding="utf-8")
-assert f"{commands} commands" in text
-path.write_text(text.replace(f"{commands} commands", f"{commands - 1} commands", 1), encoding="utf-8")
-PY
+claim = rf"\bcounts\s+cover\s+{commands}\s+commands\b"
+gap = "\n" if sys.argv[3] == "wrapped" else " "
+replacement = f"counts cover{gap}{commands - 1}{gap}commands"
+text, hits = re.subn(claim, lambda _: replacement, text, flags=re.IGNORECASE)
+if hits != 1:
+    sys.exit(f"README fixture: expected one inventory claim for {commands} commands, found {hits}")
+path.write_text(text, encoding="utf-8")
+PYRUN
+}
+
+# CLI-level reproduction: README prose 32 -> 31 alone must fail --check-docs.
+cp README.md "$tmpdir/stale-commands-doc.md"
+stale_command_claim "$tmpdir/stale-commands-doc.md" plain
 if python3 "$checker" --check-docs --docs "$tmpdir/stale-commands-doc.md" --json >"$tmpdir/stale-commands-report.json"; then
   echo "expected stale command-count prose to fail" >&2
   exit 1
@@ -293,19 +303,8 @@ PY
 # A stale inventory count plus an unrelated "Run 32 commands" section must still
 # fail on the inventory claim, and only on it.
 cp README.md "$tmpdir/stale-plus-unrelated-doc.md"
-python3 - "$tmpdir/stale-plus-unrelated-doc.md" "$snapshot" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-ledger = json.loads(Path(sys.argv[2]).read_text())
-commands = ledger["summary"]["commands"]
-text = path.read_text(encoding="utf-8")
-assert f"{commands} commands" in text
-text = text.replace(f"{commands} commands", f"{commands - 1} commands", 1)
-path.write_text(text + "\n## Usage note\n\nRun 32 commands to check the example.\n", encoding="utf-8")
-PY
+stale_command_claim "$tmpdir/stale-plus-unrelated-doc.md" plain
+printf '\n## Usage note\n\nRun 32 commands to check the example.\n' >>"$tmpdir/stale-plus-unrelated-doc.md"
 if python3 "$checker" --check-docs --docs "$tmpdir/stale-plus-unrelated-doc.md" --json >"$tmpdir/stale-plus-unrelated-report.json"; then
   echo "expected stale inventory plus unrelated section to fail" >&2
   exit 1
@@ -324,19 +323,7 @@ PY
 
 # Wrapped stale inventory count on an actual README copy must still fail.
 cp README.md "$tmpdir/wrapped-stale-doc.md"
-python3 - "$tmpdir/wrapped-stale-doc.md" "$snapshot" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-ledger = json.loads(Path(sys.argv[2]).read_text())
-commands = ledger["summary"]["commands"]
-text = path.read_text(encoding="utf-8")
-old = f"counts cover\n{commands} commands"
-assert old in text
-path.write_text(text.replace(old, f"counts cover\n{commands - 1}\ncommands", 1), encoding="utf-8")
-PY
+stale_command_claim "$tmpdir/wrapped-stale-doc.md" wrapped
 if python3 "$checker" --check-docs --docs "$tmpdir/wrapped-stale-doc.md" --json >"$tmpdir/wrapped-stale-report.json"; then
   echo "expected wrapped stale inventory count to fail" >&2
   exit 1
