@@ -315,6 +315,20 @@ fn load_baseline(path: &Path) -> Result<Vec<BenchBaselineEntry>, Diagnostic> {
         )
         .with_path(path.display().to_string()));
     }
+    if baseline.benches.is_empty() {
+        return Err(Diagnostic::new(
+            "bench",
+            format!("benchmark baseline {} must contain at least one entry", path.display()),
+        )
+        .with_path(path.display().to_string()));
+    }
+    if baseline.benches.iter().any(|entry| entry.id.is_empty()) {
+        return Err(Diagnostic::new(
+            "bench",
+            format!("benchmark baseline {} contains an empty id", path.display()),
+        )
+        .with_path(path.display().to_string()));
+    }
     let mut ids = baseline
         .benches
         .iter()
@@ -429,7 +443,7 @@ fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_perc
 mod tests {
     use super::{
         BenchOptions, benchmark_regression_percent, exceeds_regression_limit, retry_operation,
-        run_benchmarks, sample_variance,
+        load_baseline, run_benchmarks, sample_variance,
     };
     use axiomc::project::RunLimits;
     use serde_json::Value;
@@ -520,6 +534,50 @@ mod tests {
         .expect_err("permanent failure should remain visible");
         assert_eq!(failures, 2);
         assert_eq!(error.message, "permanent");
+    }
+
+    #[test]
+    fn baseline_loader_rejects_empty_lists_and_ids_with_path() {
+        let folder = tempfile::tempdir().expect("temporary baseline directory");
+        let path = folder.path().join("baseline.json");
+        for (benches, message) in [
+            (serde_json::json!([]), "at least one entry"),
+            (serde_json::json!([{"id": "", "median_ms": 1}]), "empty id"),
+            (serde_json::json!([
+                {"id": "good", "median_ms": 1}, {"id": "", "median_ms": 2}
+            ]), "empty id"),
+            (serde_json::json!([
+                {"id": "same", "median_ms": 1}, {"id": "same", "median_ms": 2}
+            ]), "duplicate ids or zero medians"),
+            (serde_json::json!([{"id": "good", "median_ms": 0}]), "duplicate ids or zero medians"),
+        ] {
+            let source = serde_json::json!({
+                "schema_version": super::BASELINE_SCHEMA_VERSION, "version": 1, "benches": benches
+            });
+            std::fs::write(&path, source.to_string()).expect("write baseline");
+            let error = load_baseline(&path).expect_err("invalid baseline rejected");
+            assert!(error.message.contains(message), "{}", error.message);
+            assert!(error.message.contains(&path.display().to_string()));
+            assert_eq!(error.path.as_deref(), path.to_str());
+        }
+    }
+
+    #[test]
+    fn baseline_loader_preserves_unmatched_and_whitespace_ids() {
+        let folder = tempfile::tempdir().expect("temporary baseline directory");
+        let path = folder.path().join("baseline.json");
+        let source = serde_json::json!({
+            "schema_version": super::BASELINE_SCHEMA_VERSION,
+            "version": 1,
+            "benches": [{"id": "unmatched", "median_ms": 7}, {"id": " ", "median_ms": 2}]
+        });
+        std::fs::write(&path, source.to_string()).expect("write baseline");
+        let entries = load_baseline(&path).expect("schema-valid baseline accepted");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "unmatched");
+        assert_eq!(entries[0].median_ms, 7);
+        assert_eq!(entries[1].id, " ");
+        assert_eq!(entries[1].median_ms, 2);
     }
 
     #[test]
