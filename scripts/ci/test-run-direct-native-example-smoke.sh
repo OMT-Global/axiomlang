@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix="direct-native-smoke-regression-") as fo
     fake = root / "cargo"
     # JSON arrays record OS-provided argv directly, including empty arguments
     # and spaces/quotes within an argument. Never join or shell-reparse them.
-    fake.write_text(f"#!{sys.executable}\n" + '''
+    fake.write_text('''#!/usr/bin/env python3
 import json
 import os
 import sys
