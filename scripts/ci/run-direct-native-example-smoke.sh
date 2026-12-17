@@ -47,6 +47,11 @@ if payload.get("ok") is not True:
     raise SystemExit(f"{command_name} for {project} must report ok: true")
 
 
+for field, expected in (("command", command_name), ("project", project)):
+    if payload.get(field) != expected:
+        raise SystemExit(f"{command_name} for {project} must report {field}: {expected!r}, got {payload.get(field)!r}")
+
+
 def require_generated_rust_null(report, label):
     if not isinstance(report, dict) or "generated_rust" not in report or report["generated_rust"] is not None:
         raise SystemExit(f"{command_name} for {project} {label} must report explicit generated_rust: null")
@@ -91,6 +96,9 @@ except (ValueError, UnicodeError) as error:
     raise SystemExit(f"check for {project} must report valid JSON: {error}")
 if not isinstance(payload, dict) or payload.get("ok") is not True:
     raise SystemExit(f"check for {project} must report an object with ok: true")
+for field, expected in (("command", "check"), ("project", project)):
+    if payload.get(field) != expected:
+        raise SystemExit(f"check for {project} must report {field}: {expected!r}, got {payload.get(field)!r}")
 PY_CHECK
   cat "$check_report"
 

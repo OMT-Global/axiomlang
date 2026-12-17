@@ -170,15 +170,31 @@ args = sys.argv[1:]
 with open(os.environ["INVOCATIONS"], "a", encoding="utf-8") as handle:
     handle.write(json.dumps(args) + "\\n")
 command = args[args.index("--") + 1]
+project = args[args.index("--") + 2]
 if command in ("build", "test"):
-    print(os.environ["BUILD_REPORT" if command == "build" else "TEST_REPORT"])
+    payload = json.loads(os.environ["BUILD_REPORT" if command == "build" else "TEST_REPORT"])
+    payload.setdefault("command", command)
+    payload.setdefault("project", project)
 elif command == "check":
-    report = os.environ.get("CHECK_REPORT", '{"ok":true,"command":"check"}')
-    if os.environ.get("CHECK_PROJECT") not in (None, args[args.index("--") + 2]):
-        report = '{"ok":true,"command":"check"}'
-    print(report)
-elif command != "run":
+    report = json.dumps({"ok": True, "command": "check", "project": project})
+    if os.environ.get("CHECK_PROJECT") in (None, project):
+        report = os.environ.get("CHECK_REPORT", report)
+    if os.environ.get("IDENTITY_COMMAND") != command:
+        print(report)
+        raise SystemExit(0)
+    payload = json.loads(report)
+elif command == "run":
+    raise SystemExit(0)
+else:
     raise SystemExit("unexpected cargo command")
+if os.environ.get("IDENTITY_COMMAND") == command:
+    field = os.environ["IDENTITY_FIELD"]
+    mode = os.environ["IDENTITY_MODE"]
+    if mode == "missing":
+        payload.pop(field, None)
+    else:
+        payload[field] = None if mode == "null" else "wrong-identity"
+print(json.dumps(payload))
 ''')
     fake.chmod(0o700)
     reports = root / "reports"
@@ -228,9 +244,16 @@ elif command != "run":
         ("invalid", '{', "valid JSON"),
         ("empty", '', "valid JSON"),
     ]
+    def default_check(project):
+        return json.dumps({"ok": True, "command": "check", "project": project})
+
     project = "stage1/examples/stdlib_json"
     check_index = projects.index(project) * 4
     for name, report, reason in check_reports:
+        if reason is None:
+            payload = json.loads(report)
+            payload.update(command="check", project=project)
+            report = " " + json.dumps(payload) + " "
         invocations.write_text("")
         result = subprocess.run(["bash", script], env=dict(
             env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
@@ -244,19 +267,39 @@ elif command != "run":
                        and reason in result.stderr
                        and "direct native example smoke passed" not in result.stdout)
         else:
-            expected_stdout = ('{"ok":true,"command":"check"}\n' * projects.index(project)
-                               + report + "\n"
-                               + '{"ok":true,"command":"check"}\n' * (len(projects) - projects.index(project) - 1)
-                               + "direct native example smoke passed\n")
+            expected_stdout = "".join(
+                (report if p == project else default_check(p)) + "\n" for p in projects
+            ) + "direct native example smoke passed\n"
             correct = correct and result.stdout == expected_stdout
         correct = correct and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep"
         print(f"check_{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
         if not correct:
             failures.append("check_" + name)
             print(result.stderr)
+    identity_cases = 0
+    for command, expected_calls in (("check", 1), ("build", 2), ("test", 4)):
+        for field in ("command", "project"):
+            for mode in ("wrong", "missing", "null"):
+                identity_cases += 1
+                invocations.write_text("")
+                result = subprocess.run(["bash", script], env=dict(
+                    env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
+                    CHECK_PROJECT="", IDENTITY_COMMAND=command, IDENTITY_FIELD=field, IDENTITY_MODE=mode),
+                    text=True, capture_output=True)
+                actual = [json.loads(line) for line in invocations.read_text().splitlines()]
+                correct = (result.returncode != 0 and actual == expected_invocations[:expected_calls]
+                           and f"{command} for {projects[0]}" in result.stderr
+                           and f"must report {field}:" in result.stderr
+                           and "direct native example smoke passed" not in result.stdout
+                           and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep")
+                name = f"identity_{command}_{field}_{mode}"
+                print(f"{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
+                if not correct:
+                    failures.append(name)
+                    print(result.stderr)
 if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
-print(f"{len(cases) + len(check_reports)} offline behavioral regressions passed; no real cargo or example execution")
+print(f"{len(cases) + len(check_reports) + identity_cases} offline behavioral regressions passed; no real cargo or example execution")
 PY
 
 echo "direct native example smoke runner regression cases passed"
