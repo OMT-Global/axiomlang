@@ -74,7 +74,6 @@ grep -Fq 'stage1-direct-native-example-smoke:' "$makefile" || {
 python3 - "$script" <<'PY'
 import json
 import os
-import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -127,14 +126,21 @@ failures = []
 with tempfile.TemporaryDirectory(prefix="direct-native-smoke-regression-") as folder:
     root = Path(folder).resolve()
     fake = root / "cargo"
-    fake.write_text('''#!/bin/sh
-printf '%s\\n' "$*" >> "$INVOCATIONS"
-case "$*" in
-  *" -- build "*) printf '%s\\n' "$BUILD_REPORT";;
-  *" -- test "*) printf '%s\\n' "$TEST_REPORT";;
-  *" -- check "*|*" -- run "*) :;;
-  *) echo "unexpected cargo command" >&2; exit 97;;
-esac
+    # JSON arrays record OS-provided argv directly, including empty arguments
+    # and spaces/quotes within an argument. Never join or shell-reparse them.
+    fake.write_text(f"#!{sys.executable}\n" + '''
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["INVOCATIONS"], "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(args) + "\\n")
+command = args[args.index("--") + 1]
+if command in ("build", "test"):
+    print(os.environ["BUILD_REPORT" if command == "build" else "TEST_REPORT"])
+elif command not in ("check", "run"):
+    raise SystemExit("unexpected cargo command")
 ''')
     fake.chmod(0o700)
     reports = root / "reports"
@@ -153,7 +159,7 @@ esac
         passed = result.returncode == 0
         expected_calls = 44 if rejection is None else (2 if rejection == "build" else 4)
         expected = rejection is None
-        actual_invocations = [shlex.split(call) for call in calls]
+        actual_invocations = [json.loads(call) for call in calls]
         correct = (passed == expected
                    and actual_invocations == expected_invocations[:expected_calls])
         if actual_invocations != expected_invocations[:expected_calls]:
