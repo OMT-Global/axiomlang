@@ -43,10 +43,23 @@ with open(report_path, encoding="utf-8") as handle:
 
 if payload.get("backend") != "cranelift":
     raise SystemExit(f"{command_name} for {project} did not use cranelift backend")
-if payload.get("generated_rust") is not None:
-    raise SystemExit(
-        f"{command_name} for {project} must report generated_rust: null"
-    )
+def require_generated_rust_null(report, label):
+    if not isinstance(report, dict) or "generated_rust" not in report or report["generated_rust"] is not None:
+        raise SystemExit(f"{command_name} for {project} {label} must report explicit generated_rust: null")
+
+
+if command_name == "build":
+    require_generated_rust_null(payload, "build report")
+else:
+    # Test envelopes serialize generated_rust on each case, not at top level.
+    # If an extra top-level field is present it must not contradict the cases.
+    if "generated_rust" in payload:
+        require_generated_rust_null(payload, "test report")
+    cases = payload.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise SystemExit(f"{command_name} for {project} must report a nonempty cases array")
+    for index, case in enumerate(cases):
+        require_generated_rust_null(case, f"case {index}")
 PY
 }
 

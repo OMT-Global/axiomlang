@@ -71,3 +71,76 @@ grep -Fq 'stage1-direct-native-example-smoke:' "$makefile" || {
 }
 
 echo "direct native example smoke runner regression cases passed"
+
+# Exercise the real runner without compiling or executing any examples.
+python3 - "$script" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+script = sys.argv[1]
+valid_build = {"backend": "cranelift", "generated_rust": None}
+valid_test = {"backend": "cranelift", "cases": [{"generated_rust": None}, {"generated_rust": None}]}
+cases = [
+    ("valid_real_shapes", valid_build, valid_test, None),
+    ("valid_optional_top_null", valid_build, {**valid_test, "generated_rust": None}, None),
+    ("build_missing", {"backend": "cranelift"}, valid_test, "build"),
+    ("build_fallback", {**valid_build, "generated_rust": "fallback.rs"}, valid_test, "build"),
+    ("build_wrong_backend", {**valid_build, "backend": "rust"}, valid_test, "build"),
+    ("test_missing_cases", valid_build, {"backend": "cranelift"}, "test"),
+    ("test_empty_cases", valid_build, {**valid_test, "cases": []}, "test"),
+    ("test_cases_object", valid_build, {**valid_test, "cases": {}}, "test"),
+    ("test_case_nonobject", valid_build, {**valid_test, "cases": [None]}, "test"),
+    ("test_first_missing", valid_build, {**valid_test, "cases": [{}, {"generated_rust": None}]}, "test"),
+    ("test_second_missing", valid_build, {**valid_test, "cases": [{"generated_rust": None}, {}]}, "test"),
+    ("test_second_fallback", valid_build, {**valid_test, "cases": [{"generated_rust": None}, {"generated_rust": "fallback.rs"}]}, "test"),
+    ("test_top_conflict", valid_build, {**valid_test, "generated_rust": "fallback.rs"}, "test"),
+    ("test_wrong_backend", valid_build, {**valid_test, "backend": "rust"}, "test"),
+]
+failures = []
+with tempfile.TemporaryDirectory(prefix="direct-native-smoke-regression-") as folder:
+    root = Path(folder)
+    fake = root / "cargo"
+    fake.write_text('''#!/bin/sh
+printf '%s\\n' "$*" >> "$INVOCATIONS"
+case "$*" in
+  *" -- build "*) printf '%s\\n' "$BUILD_REPORT";;
+  *" -- test "*) printf '%s\\n' "$TEST_REPORT";;
+  *" -- check "*|*" -- run "*) :;;
+  *) echo "unexpected cargo command" >&2; exit 97;;
+esac
+''')
+    fake.chmod(0o700)
+    reports = root / "reports"
+    reports.mkdir()
+    sentinel = reports / "sentinel"
+    sentinel.write_text("keep")
+    invocations = root / "invocations"
+    for name, build, test, rejection in cases:
+        invocations.write_text("")
+        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                   BUILD_REPORT=json.dumps(build), TEST_REPORT=json.dumps(test),
+                   INVOCATIONS=str(invocations), TMPDIR=str(reports),
+                   CARGO_TARGET_DIR=str(root / "target"))
+        result = subprocess.run(["bash", script], env=env, text=True, capture_output=True)
+        calls = invocations.read_text().splitlines()
+        passed = result.returncode == 0
+        expected_calls = 44 if rejection is None else (2 if rejection == "build" else 4)
+        expected = rejection is None
+        correct = passed == expected and len(calls) == expected_calls
+        if rejection:
+            correct = correct and rejection + " for " in result.stderr
+        else:
+            correct = correct and "direct native example smoke passed" in result.stdout
+        correct = correct and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep"
+        print(f"{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(calls)})")
+        if not correct:
+            failures.append(name)
+            print(result.stderr)
+if failures:
+    raise SystemExit("behavioral regression failures: " + ", ".join(failures))
+print(f"{len(cases)} offline behavioral regressions passed; no real cargo or example execution")
+PY
