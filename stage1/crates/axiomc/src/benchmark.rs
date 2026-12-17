@@ -198,9 +198,7 @@ fn run_one_benchmark(
         .copied()
         .unwrap_or_default();
     let variance_ms2 = sample_variance(&samples_ms);
-    let regression_percent = baseline.and_then(|baseline_ms| {
-        (baseline_ms > 0).then(|| ((median_ms as f64 / baseline_ms as f64) - 1.0) * 100.0)
-    });
+    let regression_percent = benchmark_regression_percent(median_ms, baseline);
     if failure.is_none()
         && exceeds_regression_limit(regression_percent, options.max_regression_percent)
     {
@@ -414,6 +412,15 @@ fn sample_variance(samples: &[u64]) -> f64 {
         / (samples.len() - 1) as f64
 }
 
+fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option<f64> {
+    baseline.filter(|baseline_ms| *baseline_ms > 0).map(|baseline_ms| {
+        // Subtract and scale before conversion: ratio-minus-one can round exact
+        // threshold ties upward and erase differences between adjacent u64s.
+        let scaled_delta = (i128::from(median_ms) - i128::from(baseline_ms)) * 100;
+        scaled_delta as f64 / baseline_ms as f64
+    })
+}
+
 fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_percent: f64) -> bool {
     regression_percent.is_some_and(|percent| percent > max_regression_percent)
 }
@@ -421,7 +428,8 @@ fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_perc
 #[cfg(test)]
 mod tests {
     use super::{
-        BenchOptions, exceeds_regression_limit, retry_operation, run_benchmarks, sample_variance,
+        BenchOptions, benchmark_regression_percent, exceeds_regression_limit, retry_operation,
+        run_benchmarks, sample_variance,
     };
     use axiomc::project::RunLimits;
     use serde_json::Value;
@@ -439,6 +447,55 @@ mod tests {
         assert!(!exceeds_regression_limit(None, 20.0));
         assert!(!exceeds_regression_limit(Some(20.0), 20.0));
         assert!(exceeds_regression_limit(Some(20.01), 20.0));
+    }
+
+    #[test]
+    fn regression_percent_preserves_exact_threshold_ties() {
+        for (median, baseline, limit) in [
+            (110, 100, 10.0),
+            (135, 100, 35.0),
+            (9, 8, 12.5),
+            (1001, 1000, 0.1),
+        ] {
+            let percent = benchmark_regression_percent(median, Some(baseline));
+            assert_eq!(percent, Some(limit));
+            assert!(!exceeds_regression_limit(percent, limit));
+            assert!(!exceeds_regression_limit(
+                benchmark_regression_percent(median - 1, Some(baseline)),
+                limit,
+            ));
+            assert!(exceeds_regression_limit(
+                benchmark_regression_percent(median + 1, Some(baseline)),
+                limit,
+            ));
+        }
+    }
+
+    #[test]
+    fn regression_percent_preserves_improvements_and_optional_baselines() {
+        assert_eq!(benchmark_regression_percent(1, None), None);
+        assert_eq!(benchmark_regression_percent(1, Some(0)), None);
+        assert_eq!(benchmark_regression_percent(0, Some(0)), None);
+        for (median, baseline, expected) in [(0, 100, -100.0), (65, 100, -35.0), (100, 100, 0.0)] {
+            let percent = benchmark_regression_percent(median, Some(baseline));
+            assert_eq!(percent, Some(expected));
+            assert!(!exceeds_regression_limit(percent, 0.0));
+        }
+    }
+
+    #[test]
+    fn regression_percent_retains_adjacent_large_u64_deltas() {
+        let increase = benchmark_regression_percent(u64::MAX, Some(u64::MAX - 1));
+        assert_eq!(increase, Some(100.0 / (u64::MAX - 1) as f64));
+        assert!(exceeds_regression_limit(increase, 0.0));
+        let decrease = benchmark_regression_percent(u64::MAX - 1, Some(u64::MAX));
+        assert_eq!(decrease, Some(-100.0 / u64::MAX as f64));
+        assert!(!exceeds_regression_limit(decrease, 0.0));
+        assert_eq!(benchmark_regression_percent(0, Some(u64::MAX)), Some(-100.0));
+        assert_eq!(
+            benchmark_regression_percent(u64::MAX, Some(1)),
+            Some((i128::from(u64::MAX) * 100 - 100) as f64),
+        );
     }
 
     #[test]
