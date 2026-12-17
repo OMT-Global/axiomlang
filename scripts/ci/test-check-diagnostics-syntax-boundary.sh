@@ -15,10 +15,14 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     payload = json.load(handle)
 
-assert payload["schema"] == "axiom.compiler.diagnostics_syntax.v1"
-assert payload["ok"] is True
-assert payload["fixtures"] == 5
-assert payload["stable_parse_codes"] >= 4
+if payload["schema"] != "axiom.compiler.diagnostics_syntax.v1":
+    raise SystemExit(f"summary schema mismatch: {payload['schema']!r}")
+if payload["ok"] is not True:
+    raise SystemExit(f"summary ok must be true, got {payload['ok']!r}")
+if payload["fixtures"] != 5:
+    raise SystemExit(f"summary fixture count must be 5, got {payload['fixtures']!r}")
+if payload["stable_parse_codes"] < 4:
+    raise SystemExit(f"summary stable parse code count must be >= 4, got {payload['stable_parse_codes']!r}")
 PY
 
 python3 - "$repo_root/stage1/compiler-contracts/snapshots/diagnostics-syntax.json" "$temp_dir/unexpected-field.json" <<'PY'
@@ -134,10 +138,13 @@ for name, value in [("true", True), ("false", False), ("null", None),
     if result.returncode == 0:
         accepted_invalid.append(name)
     else:
-        assert result.returncode == 1, (name, result.stderr)
-        assert "statement_count" in result.stderr, (name, result.stderr)
+        if result.returncode != 1:
+            raise SystemExit(f"invalid statement_count case {name}: expected exit 1, got {result.returncode}: {result.stderr}")
+        if "statement_count" not in result.stderr:
+            raise SystemExit(f"invalid statement_count case {name}: missing statement_count diagnostic: {result.stderr}")
 
-assert not accepted_invalid, f"accepted invalid statement counts: {accepted_invalid}"
+if accepted_invalid:
+    raise SystemExit(f"accepted invalid statement counts ({len(accepted_invalid)} of 6): {accepted_invalid}")
 
 for count in (0, 1, 37):
     payload = copy.deepcopy(fixture)
@@ -150,8 +157,10 @@ for count in (0, 1, 37):
     snapshot_path.write_text(json.dumps(candidate))
     result = subprocess.run([sys.executable, str(script), "--snapshot", str(snapshot_path), "--json"],
                             cwd=root, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, (count, result.stderr)
-    assert json.loads(result.stdout)["ok"] is True
+    if result.returncode != 0:
+        raise SystemExit(f"valid statement_count {count}: expected exit 0, got {result.returncode}: {result.stderr}")
+    if json.loads(result.stdout)["ok"] is not True:
+        raise SystemExit(f"valid statement_count {count}: expected JSON ok=true, got {result.stdout}")
 
 print("statement_count CLI controls: six invalid rejected, three integers preserved")
 PY
