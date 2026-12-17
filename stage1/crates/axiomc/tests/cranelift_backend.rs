@@ -4560,11 +4560,9 @@ fn cranelift_backend_distinguishes_file_and_parent_metadata_permissions() {
 fn main(): int {
 let present: bool = file_exists("src/metadata-dir/item")
 let size: int = file_size("src/metadata-dir/item")
-if present == true {
-return size + 10
-} else {
-return size + 50
-}
+print present
+print size
+return 0
 }
 "#,
     )
@@ -4590,8 +4588,12 @@ return size + 50
     );
     assert_eq!(payload["lowering"]["direct_native_runtime"], true);
     let binary = payload["binary"].as_str().unwrap();
-    // Encode both answers: present + 7 bytes gives 17, absent + (-1) gives 49.
+    // Compare complete values: a process exit code would truncate the size.
     let run = || Command::new(binary).output();
+    let check = |output: Output, expected: &[u8], phase: &str| {
+        assert!(output.status.success(), "{phase}: {output:?}");
+        assert_eq!(output.stdout, expected, "{phase}");
+    };
 
     // Change the length after compilation. A stat needs directory search
     // permission, but does not require read permission on the file.
@@ -4605,7 +4607,7 @@ return size + 50
         Err(err) => assert_eq!(err.kind(), ErrorKind::PermissionDenied),
     }
     assert_eq!(fs::metadata(&file).unwrap().len(), 7);
-    assert_eq!(run().unwrap().status.code(), Some(17), "unreadable file");
+    check(run().unwrap(), b"true\n7\n", "unreadable file");
 
     // Restore traversal before asserting so even a failed run can clean up.
     let original = fs::metadata(&parent).unwrap().permissions();
@@ -4614,12 +4616,8 @@ return size + 50
     let denied = run();
     fs::set_permissions(&parent, original).unwrap();
     assert_eq!(blocked.unwrap_err().kind(), ErrorKind::PermissionDenied);
-    assert_eq!(
-        denied.unwrap().status.code(),
-        Some(49),
-        "unsearchable parent"
-    );
-    assert_eq!(run().unwrap().status.code(), Some(17), "restored parent");
+    check(denied.unwrap(), b"false\n-1\n", "unsearchable parent");
+    check(run().unwrap(), b"true\n7\n", "restored parent");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
