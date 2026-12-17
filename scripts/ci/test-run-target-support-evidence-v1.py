@@ -299,6 +299,51 @@ class TargetSupportEvidenceTests(unittest.TestCase):
             all(call[0] not in {"cargo", "bash"} or call[:2] == ["cargo", "--version"] for call in calls)
         )
 
+    def test_doctor_binds_request_and_complete_target_catalog(self) -> None:
+        project = "stage1/examples/proof_cli"
+        rows = [
+            {
+                **{k: spec[k] for k in ("platform", "object_format", "abi", "linker", "libc", "runtime")},
+                "target": name,
+                "profiles": ["debug", "release"],
+                "provider_policy": "capability-providers-qualified-separately",
+                "unsupported_features": ["cross-compilation", "direct-native-wasm", "windows-native"],
+                "status": "supported-host-only",
+            }
+            for name, spec in runner.TARGETS.items()
+        ]
+        for host in runner.TARGETS:
+            support = {
+                "schema_version": "axiom.target_support.v1",
+                "backend": "cranelift",
+                "host_target": host,
+                "host_supported": True,
+                "target_selection": "exact-host-only",
+                "supported_targets": rows,
+            }
+            report = {
+                "schema_version": "axiom.stage1.v1",
+                "command": "doctor",
+                "project": project,
+                "ok": True,
+                "target_triple": host,
+                "target_support": support,
+            }
+            self.assertTrue(runner.doctor_matches(report, host, project))
+            for key in ("schema_version", "command", "project", "target_triple", "target_support"):
+                self.assertFalse(runner.doctor_matches({**report, key: "wrong"}, host, project))
+            for key in ("schema_version", "backend", "host_target", "target_selection"):
+                bad = {**report, "target_support": {**support, key: "wrong"}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+            for broken in (None, rows[:1], rows * 2, [rows[0], rows[0]], [rows[0], {"target": []}]):
+                bad = {**report, "target_support": {**support, "supported_targets": broken}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+            for index in range(len(rows)):
+                altered = copy.deepcopy(rows)
+                altered[index]["abi"] = "wrong"
+                bad = {**report, "target_support": {**support, "supported_targets": altered}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+
     def test_missing_check_is_rejected(self) -> None:
         evidence = passing_evidence()
         evidence["checks"].pop()
