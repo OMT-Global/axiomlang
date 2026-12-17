@@ -28,6 +28,33 @@ examples=(
   stage1/examples/stdlib_string_builder
 )
 
+capture_report() {
+  local report_path="$1" command_name="$2" project="$3"
+  shift 3
+  if "$@" >"$report_path"; then
+    return 0
+  else
+    local status=$?
+    printf '%s for %s failed with exit status %s\n' "$command_name" "$project" "$status" >&2
+    # Only emit a fixed known code, never arbitrary report contents.
+    python3 - "$report_path" <<'PY_FAILURE' >&2 || true
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        payload = json.load(handle)
+except (OSError, ValueError, UnicodeError):
+    payload = None
+if isinstance(payload, dict):
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("code") == "backend.runtime_lowering_required":
+        print("backend.runtime_lowering_required")
+PY_FAILURE
+    exit "$status"
+  fi
+}
+
 assert_generated_rust_null() {
   local report_path="$1"
   local command_name="$2"
@@ -83,7 +110,7 @@ PY
 for project in "${examples[@]}"; do
   check_report="$(mktemp)"
   temp_reports+=("$check_report")
-  cargo run --manifest-path stage1/Cargo.toml -p axiomc -- check "$project" --json >"$check_report"
+  capture_report "$check_report" check "$project" cargo run --manifest-path stage1/Cargo.toml -p axiomc -- check "$project" --json
   python3 - "$check_report" "$project" <<'PY_CHECK'
 import json
 import sys
@@ -104,14 +131,14 @@ PY_CHECK
 
   build_report="$(mktemp)"
   temp_reports+=("$build_report")
-  cargo run --manifest-path stage1/Cargo.toml -p axiomc -- build "$project" --backend cranelift --json >"$build_report"
+  capture_report "$build_report" build "$project" cargo run --manifest-path stage1/Cargo.toml -p axiomc -- build "$project" --backend cranelift --json
   assert_generated_rust_null "$build_report" "build" "$project"
 
   cargo run --manifest-path stage1/Cargo.toml -p axiomc -- run "$project" --backend cranelift
 
   test_report="$(mktemp)"
   temp_reports+=("$test_report")
-  cargo run --manifest-path stage1/Cargo.toml -p axiomc -- test "$project" --backend cranelift --json >"$test_report"
+  capture_report "$test_report" test "$project" cargo run --manifest-path stage1/Cargo.toml -p axiomc -- test "$project" --backend cranelift --json
   assert_generated_rust_null "$test_report" "test" "$project"
 done
 

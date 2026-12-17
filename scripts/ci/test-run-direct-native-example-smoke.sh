@@ -171,6 +171,9 @@ with open(os.environ["INVOCATIONS"], "a", encoding="utf-8") as handle:
     handle.write(json.dumps(args) + "\\n")
 command = args[args.index("--") + 1]
 project = args[args.index("--") + 2]
+if os.environ.get("FAIL_COMMAND") == command and os.environ.get("FAIL_PROJECT") == project:
+    print(os.environ["FAIL_REPORT"])
+    raise SystemExit(int(os.environ["FAIL_STATUS"]))
 if command in ("build", "test"):
     payload = json.loads(os.environ["BUILD_REPORT" if command == "build" else "TEST_REPORT"])
     payload.setdefault("command", command)
@@ -297,9 +300,39 @@ print(json.dumps(payload))
                 if not correct:
                     failures.append(name)
                     print(result.stderr)
+    failure_cases = 0
+    project = "stage1/examples/stdlib_crypto_hash"
+    offset = projects.index(project) * 4
+    for command, step in (("check", 1), ("build", 2), ("test", 4)):
+        for status in (1, 7):
+            for shape, report, known_code in (
+                ("known", json.dumps({"error": {"code": "backend.runtime_lowering_required", "message": "RAW_REPORT_SECRET"}}), True),
+                ("unknown", json.dumps({"error": {"code": "RAW_REPORT_SECRET"}}), False),
+                ("malformed", '{backend.runtime_lowering_required RAW_REPORT_SECRET', False),
+            ):
+                failure_cases += 1
+                invocations.write_text("")
+                result = subprocess.run(["bash", script], env=dict(
+                    env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
+                    CHECK_PROJECT="", FAIL_COMMAND=command, FAIL_PROJECT=project,
+                    FAIL_REPORT=report, FAIL_STATUS=str(status)), text=True, capture_output=True)
+                actual = [json.loads(line) for line in invocations.read_text().splitlines()]
+                stdout_projects = projects[:projects.index(project) + (command != "check")]
+                expected_stdout = "".join(default_check(p) + "\n" for p in stdout_projects)
+                correct = (result.returncode == status and actual == expected_invocations[:offset + step]
+                           and f"{command} for {project} failed with exit status {status}" in result.stderr
+                           and ("backend.runtime_lowering_required" in result.stderr) == known_code
+                           and "RAW_REPORT_SECRET" not in result.stderr + result.stdout
+                           and result.stdout == expected_stdout
+                           and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep")
+                name = f"failure_{command}_{status}_{shape}"
+                print(f"{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
+                if not correct:
+                    failures.append(name)
+                    print(result.stderr)
 if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
-print(f"{len(cases) + len(check_reports) + identity_cases} offline behavioral regressions passed; no real cargo or example execution")
+print(f"{len(cases) + len(check_reports) + identity_cases + failure_cases} offline behavioral regressions passed; no real cargo or example execution")
 PY
 
 echo "direct native example smoke runner regression cases passed"
