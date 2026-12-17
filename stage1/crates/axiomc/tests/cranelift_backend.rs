@@ -4544,6 +4544,125 @@ fn cranelift_backend_reports_scoped_file_metadata_at_runtime() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn cranelift_backend_tracks_metadata_after_each_write_and_rejects_non_file_links() {
+    use std::os::unix::fs::symlink;
+
+    assert!(
+        which::which("cc").is_ok(),
+        "metadata regression requires native linker"
+    );
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().join("metadata-create-links");
+    write_fs_file_metadata_project(&project);
+    // Build-time state: created.txt is absent, while dangling.txt and
+    // dirlink.txt are regular files, so compile-time evaluator answers cannot
+    // match the runtime state asserted below.
+    fs::write(project.join("src/dangling.txt"), "seed").unwrap();
+    fs::write(project.join("src/dirlink.txt"), "seed").unwrap();
+    fs::write(project.join("src/main.ax"), r#"import "std/fs.ax"
+fn main(): int {
+let created: int = create_file("src/created.txt")
+let created_exists: bool = file_exists("src/created.txt")
+let created_size: int = file_size("src/created.txt")
+let wrote: int = write_file("src/created.txt", "abc")
+let written_size: int = file_size("src/created.txt")
+let replaced: int = replace_file("src/created.txt", "abcdefgh")
+let replaced_size: int = file_size("src/created.txt")
+let dangling_exists: bool = file_exists("src/dangling.txt")
+let dangling_size: int = file_size("src/dangling.txt")
+let dirlink_exists: bool = file_exists("src/dirlink.txt")
+let dirlink_size: int = file_size("src/dirlink.txt")
+if created == 0 && created_exists == true && created_size == 0 && wrote == 0 && written_size == 3 && replaced == 0 && replaced_size == 8 && dangling_exists == false && dangling_size == -1 && dirlink_exists == false && dirlink_size == -1 {
+return 44
+} else {
+return 1
+}
+}
+"#).unwrap();
+    let audit_log = project.join("native-fs-create-link-audit.jsonl");
+    let output = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+        .env("AXIOM_HOST_AUDIT_LOG", &audit_log)
+        .args([
+            "build",
+            project.to_str().unwrap(),
+            "--backend",
+            "cranelift",
+            "--json",
+        ])
+        .output()
+        .expect("build create/link metadata fixture");
+    assert!(
+        output.status.success(),
+        "build failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["backend"], "cranelift");
+    assert_eq!(payload["generated_rust"], Value::Null);
+    assert_eq!(
+        payload["lowering"]["execution_mode"],
+        "direct_native_runtime"
+    );
+    assert_eq!(payload["lowering"]["direct_native_runtime"], true);
+    assert!(
+        !project.join("src/created.txt").exists(),
+        "build must not create the create_file runtime fixture"
+    );
+    assert!(
+        !audit_log.exists(),
+        "build must not emit runtime filesystem audit events"
+    );
+    // Swap the queried objects after compilation: only runtime metadata
+    // answers can pass. The dangling link stays in scope but has no target;
+    // the directory link stays in scope but resolves to a directory.
+    let dangling = project.join("src/dangling.txt");
+    fs::remove_file(&dangling).unwrap();
+    symlink("missing-target.txt", &dangling).unwrap();
+    let dirlink = project.join("src/dirlink.txt");
+    fs::remove_file(&dirlink).unwrap();
+    symlink("metadata-dir", &dirlink).unwrap();
+    let run = Command::new(payload["binary"].as_str().unwrap())
+        .env("AXIOM_HOST_AUDIT_LOG", &audit_log)
+        .output()
+        .expect("run create/link metadata binary");
+    assert_eq!(
+        run.status.code(),
+        Some(44),
+        "create/write/replace metadata and symlink policy: {} {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let created = project.join("src/created.txt");
+    assert!(
+        created.exists(),
+        "create_file must materialize the file at runtime"
+    );
+    assert_eq!(fs::read(&created).unwrap(), b"abcdefgh");
+    assert!(
+        fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "runtime denial should leave the dangling symlink fixture in place"
+    );
+    assert!(
+        fs::symlink_metadata(&dirlink)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "runtime denial should leave the directory symlink fixture in place"
+    );
+    let audit = fs::read_to_string(&audit_log).expect("read create/link metadata audit log");
+    assert!(audit.contains("\"intrinsic\":\"fs_file_exists\""));
+    assert!(audit.contains("\"intrinsic\":\"fs_file_size\""));
+    assert!(audit.contains("\"outcome\":\"ok\""));
+    assert!(!audit.contains("compile-time"));
+    assert!(!audit.contains("\"intrinsic\":\"fs_read\""));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn cranelift_backend_metadata_rejects_special_files_without_reading() {
     use std::ffi::CString;
     use std::os::unix::fs::{PermissionsExt, symlink};
