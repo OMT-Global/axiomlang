@@ -70,18 +70,41 @@ grep -Fq 'stage1-direct-native-example-smoke:' "$makefile" || {
   exit 1
 }
 
-echo "direct native example smoke runner regression cases passed"
-
 # Exercise the real runner without compiling or executing any examples.
 python3 - "$script" <<'PY'
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-script = sys.argv[1]
+script = str(Path(sys.argv[1]).resolve())
+# Independent inventory, not scraped from the runner under test. Every project
+# must receive all four commands exactly once; totals alone hide substitutions.
+projects = [
+    "stage1/examples/stdlib_collection_lookup",
+    "stage1/examples/stdlib_collections",
+    "stage1/examples/stdlib_crypto_hash",
+    "stage1/examples/stdlib_crypto_mac",
+    "stage1/examples/stdlib_crypto_random",
+    "stage1/examples/stdlib_crypto_signature",
+    "stage1/examples/stdlib_crypto_aead",
+    "stage1/examples/stdlib_json",
+    "stage1/examples/stdlib_outcome",
+    "stage1/examples/stdlib_regex",
+    "stage1/examples/stdlib_string_builder",
+]
+expected_invocations = []
+for project in projects:
+    for command in ("check", "build", "run", "test"):
+        args = ["run", "--manifest-path", "stage1/Cargo.toml", "-p", "axiomc", "--", command, project]
+        if command != "check":
+            args += ["--backend", "cranelift"]
+        if command != "run":
+            args += ["--json"]
+        expected_invocations.append(args)
 valid_build = {"backend": "cranelift", "generated_rust": None}
 valid_test = {"backend": "cranelift", "cases": [{"generated_rust": None}, {"generated_rust": None}]}
 cases = [
@@ -102,7 +125,7 @@ cases = [
 ]
 failures = []
 with tempfile.TemporaryDirectory(prefix="direct-native-smoke-regression-") as folder:
-    root = Path(folder)
+    root = Path(folder).resolve()
     fake = root / "cargo"
     fake.write_text('''#!/bin/sh
 printf '%s\\n' "$*" >> "$INVOCATIONS"
@@ -130,7 +153,11 @@ esac
         passed = result.returncode == 0
         expected_calls = 44 if rejection is None else (2 if rejection == "build" else 4)
         expected = rejection is None
-        correct = passed == expected and len(calls) == expected_calls
+        actual_invocations = [shlex.split(call) for call in calls]
+        correct = (passed == expected
+                   and actual_invocations == expected_invocations[:expected_calls])
+        if actual_invocations != expected_invocations[:expected_calls]:
+            print(f"{name}: invocation matrix mismatch")
         if rejection:
             correct = correct and rejection + " for " in result.stderr
         else:
@@ -144,3 +171,5 @@ if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
 print(f"{len(cases)} offline behavioral regressions passed; no real cargo or example execution")
 PY
+
+echo "direct native example smoke runner regression cases passed"
