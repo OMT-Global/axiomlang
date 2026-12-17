@@ -43,6 +43,10 @@ with open(report_path, encoding="utf-8") as handle:
 
 if payload.get("backend") != "cranelift":
     raise SystemExit(f"{command_name} for {project} did not use cranelift backend")
+if payload.get("ok") is not True:
+    raise SystemExit(f"{command_name} for {project} must report ok: true")
+
+
 def require_generated_rust_null(report, label):
     if not isinstance(report, dict) or "generated_rust" not in report or report["generated_rust"] is not None:
         raise SystemExit(f"{command_name} for {project} {label} must report explicit generated_rust: null")
@@ -60,6 +64,14 @@ else:
         raise SystemExit(f"{command_name} for {project} must report a nonempty cases array")
     for index, case in enumerate(cases):
         require_generated_rust_null(case, f"case {index}")
+        if case.get("ok") is not True:
+            raise SystemExit(f"{command_name} for {project} case {index} must report ok: true")
+    for field, expected in (("passed", len(cases)), ("failed", 0), ("skipped", 0)):
+        value = payload.get(field)
+        if type(value) is not int or value != expected:
+            raise SystemExit(
+                f"{command_name} for {project} {field} must be an exact integer equal to {expected}, got {value!r}"
+            )
 PY
 }
 
