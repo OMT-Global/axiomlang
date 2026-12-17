@@ -555,6 +555,15 @@ def native_smoke_status(
     }
 
 
+def doctor_report_matches(stdout: str, expected_target: str, project: str) -> bool:
+    try:
+        payload = json.loads(stdout)
+    except (ValueError, RecursionError):
+        # Includes invalid JSON and integers beyond the interpreter's digit limit.
+        return False
+    return doctor_matches(payload, expected_target, project)
+
+
 def doctor_matches(payload: Any, expected_target: str, project: str) -> bool:
     if not isinstance(payload, dict) or not (
         payload.get("schema_version") == "axiom.stage1.v1"
@@ -773,12 +782,9 @@ def produce_evidence(
             root,
             environment,
         )
-        doctor_ok = False
-        if doctor.returncode == 0:
-            try:
-                doctor_ok = doctor_matches(json.loads(doctor.stdout), expected_target, doctor_project)
-            except (json.JSONDecodeError, RecursionError):
-                doctor_ok = False
+        doctor_ok = doctor.returncode == 0 and doctor_report_matches(
+            doctor.stdout, expected_target, doctor_project
+        )
         checks["doctor-report"] = {
             "id": "doctor-report",
             "status": "passed" if doctor_ok else "failed",

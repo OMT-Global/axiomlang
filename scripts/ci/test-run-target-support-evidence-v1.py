@@ -299,6 +299,16 @@ class TargetSupportEvidenceTests(unittest.TestCase):
             all(call[0] not in {"cargo", "bash"} or call[:2] == ["cargo", "--version"] for call in calls)
         )
 
+    def test_invalid_doctor_json_fails_without_aborting_evidence(self) -> None:
+        project = "stage1/examples/proof_cli"
+        for label, raw in (
+            ("broken", "{"),
+            ("large integer", '{"project":' + "1" * 4301 + "}"),
+            ("deep array", "[" * 2000 + "]" * 2000),
+        ):
+            with self.subTest(label=label):
+                self.assertFalse(runner.doctor_report_matches(raw, "x86_64-unknown-linux-gnu", project))
+
     def test_doctor_binds_request_and_complete_target_catalog(self) -> None:
         project = "stage1/examples/proof_cli"
         rows = [
@@ -329,7 +339,7 @@ class TargetSupportEvidenceTests(unittest.TestCase):
                 "target_triple": host,
                 "target_support": support,
             }
-            self.assertTrue(runner.doctor_matches(report, host, project))
+            self.assertTrue(runner.doctor_report_matches(json.dumps(report), host, project))
             for key in ("schema_version", "command", "project", "target_triple", "target_support"):
                 self.assertFalse(runner.doctor_matches({**report, key: "wrong"}, host, project))
             for key in ("schema_version", "backend", "host_target", "target_selection"):
