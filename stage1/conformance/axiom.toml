@@ -146,6 +146,7 @@ members = [
   "pass/string_contains",
   "pass/string_local_reassignment",
   "pass/string_param_by_value",
+  "pass/string_starts_with",
   "pass/struct_field_access",
   "pass/trait_bounded_aggregate",
   "pass/trait_declaration_syntax",

@@ -746,6 +746,11 @@ version = "0.1.0"
 source = "path:pass/string_param_by_value"
 
 [[package]]
+name = "conformance-string-starts-with"
+version = "0.1.0"
+source = "path:pass/string_starts_with"
+
+[[package]]
 name = "conformance-struct-field-access"
 version = "0.1.0"
 source = "path:pass/struct_field_access"
