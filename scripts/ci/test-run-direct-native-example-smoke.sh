@@ -172,7 +172,12 @@ with open(os.environ["INVOCATIONS"], "a", encoding="utf-8") as handle:
 command = args[args.index("--") + 1]
 if command in ("build", "test"):
     print(os.environ["BUILD_REPORT" if command == "build" else "TEST_REPORT"])
-elif command not in ("check", "run"):
+elif command == "check":
+    report = os.environ.get("CHECK_REPORT", '{"ok":true,"command":"check"}')
+    if os.environ.get("CHECK_PROJECT") not in (None, args[args.index("--") + 2]):
+        report = '{"ok":true,"command":"check"}'
+    print(report)
+elif command != "run":
     raise SystemExit("unexpected cargo command")
 ''')
     fake.chmod(0o700)
@@ -208,9 +213,50 @@ elif command not in ("check", "run"):
         if not correct:
             failures.append(name)
             print(result.stderr)
+    # Target a later project to prove context, preserved stdout and early stop.
+    check_reports = [
+        ("valid_no_backend", '{"ok":true,"command":"check"}', None),
+        ("valid_unrestricted_backend", ' {"ok":true,"backend":"not-required"} ', None),
+        ("false", '{"ok":false,"command":"check"}', "object with ok: true"),
+        ("missing", '{"command":"check"}', "object with ok: true"),
+        ("integer", '{"ok":1}', "object with ok: true"),
+        ("string", '{"ok":"true"}', "object with ok: true"),
+        ("null_ok", '{"ok":null}', "object with ok: true"),
+        ("array", '[]', "object with ok: true"),
+        ("null", 'null', "object with ok: true"),
+        ("scalar", 'true', "object with ok: true"),
+        ("invalid", '{', "valid JSON"),
+        ("empty", '', "valid JSON"),
+    ]
+    project = "stage1/examples/stdlib_json"
+    check_index = projects.index(project) * 4
+    for name, report, reason in check_reports:
+        invocations.write_text("")
+        result = subprocess.run(["bash", script], env=dict(
+            env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
+            CHECK_PROJECT=project, CHECK_REPORT=report), text=True, capture_output=True)
+        actual = [json.loads(line) for line in invocations.read_text().splitlines()]
+        expected_calls = 44 if reason is None else check_index + 1
+        correct = (actual == expected_invocations[:expected_calls]
+                   and (result.returncode == 0) == (reason is None))
+        if reason:
+            correct = (correct and f"check for {project}" in result.stderr
+                       and reason in result.stderr
+                       and "direct native example smoke passed" not in result.stdout)
+        else:
+            expected_stdout = ('{"ok":true,"command":"check"}\n' * projects.index(project)
+                               + report + "\n"
+                               + '{"ok":true,"command":"check"}\n' * (len(projects) - projects.index(project) - 1)
+                               + "direct native example smoke passed\n")
+            correct = correct and result.stdout == expected_stdout
+        correct = correct and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep"
+        print(f"check_{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
+        if not correct:
+            failures.append("check_" + name)
+            print(result.stderr)
 if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
-print(f"{len(cases)} offline behavioral regressions passed; no real cargo or example execution")
+print(f"{len(cases) + len(check_reports)} offline behavioral regressions passed; no real cargo or example execution")
 PY
 
 echo "direct native example smoke runner regression cases passed"

@@ -76,7 +76,23 @@ PY
 }
 
 for project in "${examples[@]}"; do
-  cargo run --manifest-path stage1/Cargo.toml -p axiomc -- check "$project" --json
+  check_report="$(mktemp)"
+  temp_reports+=("$check_report")
+  cargo run --manifest-path stage1/Cargo.toml -p axiomc -- check "$project" --json >"$check_report"
+  python3 - "$check_report" "$project" <<'PY_CHECK'
+import json
+import sys
+
+report_path, project = sys.argv[1:]
+try:
+    with open(report_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+except (ValueError, UnicodeError) as error:
+    raise SystemExit(f"check for {project} must report valid JSON: {error}")
+if not isinstance(payload, dict) or payload.get("ok") is not True:
+    raise SystemExit(f"check for {project} must report an object with ok: true")
+PY_CHECK
+  cat "$check_report"
 
   build_report="$(mktemp)"
   temp_reports+=("$build_report")
