@@ -221,14 +221,19 @@ for text, valid in [
     (f"Its compiler-derived counts cover\n{commands - 1} commands, {modules} stdlib modules with {functions} exported functions.", False),
     (f"counts cover\n{commands - 1}\ncommands and {modules} stdlib modules.", False),
     (f"counts cover\n{commands}\ncommands and {modules} stdlib modules.", True),
+    # Exercise the comma-separated inventory without the "counts cover" prefix.
+    (f"{commands} commands, {modules} stdlib modules.", True),
+    (f"{commands - 1} commands, {modules} stdlib modules.", False),
+    (f"{commands + 1} commands,\n{modules} synthetic standard-library modules.", False),
     (f"{commands} commands; {functions} exported functions; 9 manifest capabilities; see issues/1253.", True),
     (f"The marker stays current while prose drifts: counts cover {commands + 1} commands.", False),
 ]:
     (root / "command-inventory.md").write_text(marker + "\n" + text)
     errors = checker.validate_docs(root, ["command-inventory.md"], ledger)
-    assert bool(errors) is not valid, (text, errors)
-    if not valid:
-        assert any("stale commands prose count" in error for error in errors), errors
+    if valid and errors:
+        raise AssertionError((text, errors))
+    if not valid and not any("stale commands prose count" in error for error in errors):
+        raise AssertionError((text, errors))
 PY
 
 # Mutate the inventory, never an unrelated instruction with the same count.
@@ -271,9 +276,11 @@ import json
 import sys
 
 current = json.load(open(sys.argv[1], encoding="utf-8"))
-assert current["ok"] is True and current["docsChecked"] is True, current
+if current["ok"] is not True or current["docsChecked"] is not True:
+    raise AssertionError(current)
 no_docs = json.load(open(sys.argv[2], encoding="utf-8"))
-assert no_docs["ok"] is True and no_docs["docsChecked"] is False, no_docs
+if no_docs["ok"] is not True or no_docs["docsChecked"] is not False:
+    raise AssertionError(no_docs)
 PY
 
 # Command-count scoping: only inventory prose is an inventory claim. Actual
@@ -286,7 +293,8 @@ import json
 import sys
 
 report = json.load(open(sys.argv[1], encoding="utf-8"))
-assert report["ok"] is True, report
+if report["ok"] is not True:
+    raise AssertionError(report)
 PY
 
 cp README.md "$tmpdir/unrelated-run-doc.md"
@@ -297,7 +305,8 @@ import json
 import sys
 
 report = json.load(open(sys.argv[1], encoding="utf-8"))
-assert report["ok"] is True, report
+if report["ok"] is not True:
+    raise AssertionError(report)
 PY
 
 # A stale inventory count plus an unrelated "Run 32 commands" section must still
@@ -316,9 +325,9 @@ import sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 ledger = json.loads(open(sys.argv[2], encoding="utf-8").read())
 commands = ledger["summary"]["commands"]
-assert report["ok"] is False, report
-assert len(report["errors"]) == 1, report
-assert f"stale commands prose count {commands - 1}; expected {commands}" in report["errors"][0], report
+expected = f"stale commands prose count {commands - 1}; expected {commands}"
+if report["ok"] is not False or len(report["errors"]) != 1 or expected not in report["errors"][0]:
+    raise AssertionError(report)
 PY
 
 # Wrapped stale inventory count on an actual README copy must still fail.
