@@ -1,3 +1,6 @@
+#[path = "support/fs_read_once_cli.rs"]
+mod fs_read_once_cli;
+
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
