@@ -8910,7 +8910,13 @@ fn lower_i64_return_block(
     }
     let result = match terminal_stmt {
         Stmt::Return { expr, .. } => {
-            if let Some(block) = lower_i64_helper_call_slice_index_return_block(
+            if let Some(block) = lower_i64_fs_read_match_return_block(
+                expr, locals, &mut local_indexes, &local_conditions,
+                helper_signatures, static_bindings,
+            ) {
+                stmts.extend(block.stmts);
+                block.result
+            } else if let Some(block) = lower_i64_helper_call_slice_index_return_block(
                 expr,
                 locals,
                 &local_indexes,

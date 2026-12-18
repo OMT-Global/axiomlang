@@ -53,23 +53,29 @@ pub(crate) fn lower_i64_fs_read_match_let_stmts(
     Some(stmts)
 }
 
-fn lower_i64_fs_read_match_return(
+pub(crate) fn lower_i64_fs_read_match_return_block(
     expr: &Expr,
     locals: &mut Vec<CraneliftI64Expr>,
-    local_indexes: &HashMap<String, usize>,
+    local_indexes: &mut HashMap<String, usize>,
     local_conditions: &HashMap<String, CraneliftI64Condition>,
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
-) -> Option<I64ExitBody> {
+) -> Option<CraneliftI64ReturnBlock> {
     let local = local_indexes.len();
     let stmts = lower_fs_match_into(
         expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
     )?;
+    // Terminal-only scratch binding: keep the scoped map and slots in step.
+    let mut name = format!("__axiom_fs_read_return_{local}");
+    while local_indexes.contains_key(&name) {
+        name.push('_');
+    }
+    local_indexes.insert(name, local);
     locals.push(CraneliftI64Expr::Literal(0));
-    Some(I64ExitBody::BlockReturn(CraneliftI64ReturnBlock {
+    Some(CraneliftI64ReturnBlock {
         stmts,
         result: CraneliftI64Expr::Local(local),
-    }))
+    })
 }
 
 fn lower_fs_match_into(
@@ -135,10 +141,11 @@ pub(crate) fn lower_i64_exit_return(
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
 ) -> Option<I64ExitBody> {
-    if let Some(body) = lower_i64_fs_read_match_return(
-        expr, locals, local_indexes, local_conditions, helper_signatures, static_bindings,
+    let mut return_indexes = local_indexes.clone();
+    if let Some(block) = lower_i64_fs_read_match_return_block(
+        expr, locals, &mut return_indexes, local_conditions, helper_signatures, static_bindings,
     ) {
-        return Some(body);
+        return Some(I64ExitBody::BlockReturn(block));
     }
     if let Some(block) = lower_i64_helper_call_slice_index_return_block(
         expr,

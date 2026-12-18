@@ -83,3 +83,94 @@ fn native_file_read_returns_and_lazy_fallbacks_read_once() {
         }
     }
 }
+
+#[test]
+fn branch_local_file_read_returns_and_repeated_missing_calls() {
+    if which::which("cc").is_err() {
+        assert!(!cfg!(feature = "run-native-tests"), "cc is required");
+        eprintln!("skipping branch-local read regression: cc unavailable");
+        return;
+    }
+    let read = "match read_file(\"one\") { Some(v) => len(v), None => 77 }";
+    for debug in [false, true] {
+        for (inverted, argument) in [(false, 1), (false, 0), (true, 0), (true, 1)] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            fs::create_dir(root.join("src")).unwrap();
+            fs::write(root.join("axiom.toml"), "[package]\nname = \"branch-read\"\nversion = \"0.1.0\"\n[build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n[capabilities]\nfs = true\n").unwrap();
+            fs::write(root.join("axiom.lock"), "version = 1\n[[package]]\nname = \"branch-read\"\nversion = \"0.1.0\"\nsource = \"path\"\n").unwrap();
+            let (yes, no) = if inverted { ("8", read) } else { (read, "8") };
+            let source = format!(
+                "import \"std/fs.ax\"\nfn get(n: int): int {{\nif n > 0 {{\nreturn {yes}\n}} else {{\nreturn {no}\n}}\n}}\nfn main(): int {{\nreturn get({argument})\n}}\n"
+            );
+            fs::write(root.join("src/main.ax"), source).unwrap();
+            let binary = build_branch_read_fixture(root, debug);
+            let selected = (argument > 0) != inverted;
+            for (bytes, length) in [
+                (Some(&b""[..]), 0),
+                (Some(&b"abc"[..]), 3),
+                (Some(&b"\0xyz"[..]), 4),
+                (Some("é🙂Z".as_bytes()), 7),
+                (None, 77),
+            ] {
+                let path = root.join("one");
+                if path.exists() {
+                    fs::remove_file(&path).unwrap();
+                }
+                if let Some(bytes) = bytes {
+                    fs::write(&path, bytes).unwrap();
+                }
+                let expected = if !selected { vec![] } else if bytes.is_some() { vec!["ok"] } else { vec!["denied"] };
+                check_branch_read_run(root, &binary, if selected { length } else { 8 }, &expected);
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("axiom.toml"), "[package]\nname = \"branch-read\"\nversion = \"0.1.0\"\n[build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n[capabilities]\nfs = true\n").unwrap();
+        fs::write(root.join("axiom.lock"), "version = 1\n[[package]]\nname = \"branch-read\"\nversion = \"0.1.0\"\nsource = \"path\"\n").unwrap();
+        fs::write(root.join("src/main.ax"), format!("import \"std/fs.ax\"\nfn main(): int {{\nlet a: int = {read}\nlet b: int = {read}\nreturn a + b\n}}\n")).unwrap();
+        let binary = build_branch_read_fixture(root, debug);
+        check_branch_read_run(root, &binary, 154, &["denied", "denied"]);
+    }
+}
+
+fn build_branch_read_fixture(root: &std::path::Path, debug: bool) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiomc"));
+    command.current_dir(root).args([
+        "build", ".", "--backend", "cranelift", "--locked", "--offline", "--json",
+    ]);
+    if debug {
+        command.arg("--debug");
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["backend"], "cranelift");
+    assert_eq!(report["generated_rust"], Value::Null);
+    report["binary"].as_str().unwrap().to_owned()
+}
+
+fn check_branch_read_run(root: &std::path::Path, binary: &str, status: i32, expected: &[&str]) {
+    let audit = root.join("branch-audit.jsonl");
+    if audit.exists() {
+        fs::remove_file(&audit).unwrap();
+    }
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env("AXIOM_HOST_AUDIT_LOG", &audit)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status));
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    let records: Vec<Value> = if audit.exists() {
+        fs::read_to_string(&audit).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect()
+    } else {
+        Vec::new()
+    };
+    assert!(records.iter().all(|record| record["intrinsic"] == "fs_read"));
+    let actual: Vec<_> = records.iter().map(|record| record["outcome"].as_str().unwrap()).collect();
+    assert_eq!(actual, expected);
+}
