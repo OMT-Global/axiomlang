@@ -28,7 +28,9 @@ mod intrinsics;
 pub(crate) use intrinsics::*;
 mod evaluator;
 pub(crate) use evaluator::*;
+mod fs_read_match;
 mod host_fs;
+pub(crate) use fs_read_match::*;
 pub(crate) use host_fs::*;
 mod host_crypto;
 pub(crate) use host_crypto::*;
@@ -5036,6 +5038,16 @@ fn lower_i64_runtime_let_stmts(
     static_bindings: &I64StaticBindings,
     allow_stdio_effects: bool,
 ) -> Option<Vec<CraneliftI64Stmt>> {
+    if let Some(assigns) = lower_i64_fs_read_match_let_stmts(
+        stmt,
+        locals,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(assigns);
+    }
     if let Stmt::Let {
         ty: Type::MutSlice(_),
         ..
@@ -10309,32 +10321,6 @@ fn lower_i64_fs_read_option_match_value_expr(
     })
 }
 
-fn lower_i64_fs_read_some_arm_expr(
-    expr: &Expr,
-    binding: Option<&str>,
-    path: &str,
-    path_len: usize,
-    local_indexes: &HashMap<String, usize>,
-    local_conditions: &HashMap<String, CraneliftI64Condition>,
-    helper_signatures: &HashMap<&str, I64HelperSignature>,
-    static_bindings: &I64StaticBindings,
-) -> Option<CraneliftI64Expr> {
-    if let Some(binding) = binding
-        && let Expr::Call { name, args, .. } = expr
-        && name == "len"
-        && let [Expr::VarRef { name, .. }] = args.as_slice()
-        && name == binding
-    {
-        return i64_fs_read_file_len_expr(path, path_len, static_bindings);
-    }
-    lower_i64_return_value_expr(
-        expr,
-        local_indexes,
-        local_conditions,
-        helper_signatures,
-        static_bindings,
-    )
-}
 
 pub(crate) struct I64NetResolveHost {
     host: String,
