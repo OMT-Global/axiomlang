@@ -453,12 +453,24 @@ trusted_checker = TRUSTED_ROOT / "scripts/ci/check-stdlib-catalog.py"
 head_checker = ROOT / "scripts/ci/check-stdlib-catalog.py"
 marker = ROOT / "head-code-executed"
 head_checker.write_text("from pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('bad')\nraise SystemExit(99)\n")
-def trusted_run():
-    return subprocess.run([sys.executable, str(trusted_checker), "--json"],
+def trusted_run(*args):
+    return subprocess.run([sys.executable, str(trusted_checker), "--json", *args],
                           env=checker_env(ROOT), capture_output=True, text=True)
 positive = trusted_run()
 assert positive.returncode == 0, positive.stderr
 assert json.loads(positive.stdout)["catalog_version"] == "2.0.0" and not marker.exists()
+# A duplicate include must fail before --write replaces the snapshot.
+stdlib_path = ROOT / "stage1/crates/axiomc/src/stdlib.rs"
+stdlib = stdlib_path.read_text()
+entry = '    ("testing.ax", include_str!("../../../stdlib/std/testing.ax")),'
+stdlib_path.write_text(stdlib.replace(entry, entry + "\n" + entry, 1))
+original = SNAPSHOT.read_bytes()
+SNAPSHOT.write_bytes(original + b"\n")
+negative = trusted_run("--write")
+assert negative.returncode != 0 and "duplicate embedded stdlib module: testing.ax" in negative.stderr
+assert SNAPSHOT.read_bytes() == original + b"\n" and not marker.exists()
+stdlib_path.write_text(stdlib)
+SNAPSHOT.write_bytes(original)
 # Reject unsupported versions rather than falling back to the legacy builder.
 value = json.loads(SNAPSHOT.read_text())
 value["catalog_version"] = "3.0.0"
