@@ -6654,6 +6654,86 @@ fn stage1_project_imports_synthetic_stdlib_env_module() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_env_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("env-scalars-app");
+    create_project(&project, Some("env-scalars-app")).expect("create project");
+    fs::write(
+        project.join("axiom.toml"),
+        render_manifest_with_capabilities(
+            "env-scalars-app", false, false, false, true, false, false,
+        ),
+    )
+    .expect("write manifest");
+    let manifest = load_manifest(&project).expect("load manifest");
+    fs::write(
+        project.join("axiom.lock"),
+        render_lockfile_for_project(&project, &manifest).expect("lockfile"),
+    )
+    .expect("write lockfile");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/env.ax"
+import "std/string.ax"
+match get_env("__AXIOM_TEST_ENV_SCALARS__") {
+    Some(value) {
+        print "some"
+        print scalar_count(string_clone(value))
+        match byte_at(string_clone(value), 1) {
+            Some(byte) {
+                print "byte[some]"
+                print byte
+            }
+            None {
+                print "byte[none]"
+            }
+        }
+        match scalar_at(value, 1) {
+            Some(scalar) {
+                print "scalar[" + scalar + "]"
+            }
+            None {
+                print "scalar[none]"
+            }
+        }
+    }
+    None {
+        print "missing"
+    }
+}
+"#,
+    )
+    .expect("write source");
+    let built = build_project(&project).expect("build env scalar project");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    for (value, expected) in [
+        (None, "missing\n"),
+        (Some(""), "some\n0\nbyte[none]\nscalar[none]\n"),
+        (Some("AZ"), "some\n2\nbyte[some]\n90\nscalar[Z]\n"),
+        (Some("é🙂Z"), "some\n3\nbyte[some]\n169\nscalar[🙂]\n"),
+        (
+            Some("e\u{0301}Z"),
+            "some\n3\nbyte[some]\n204\nscalar[\u{0301}]\n",
+        ),
+    ] {
+        let mut command = compiled_binary_command(&built.binary);
+        command.env_remove("__AXIOM_TEST_ENV_SCALARS__");
+        if let Some(value) = value {
+            command.env("__AXIOM_TEST_ENV_SCALARS__", value);
+        }
+        let output = command.output().expect("run env scalar binary");
+        assert!(output.status.success(), "case {value:?}: {:?}", output.stderr);
+        assert_eq!(output.stdout, expected.as_bytes(), "case {value:?}");
+        assert!(output.stderr.is_empty(), "case {value:?}: {:?}", output.stderr);
+    }
+}
+
+#[test]
 fn stage1_project_rejects_stdlib_env_without_env_capability() {
     let dir = tempdir().expect("tempdir");
     let project = dir.path().join("stdlib-env-denied");
@@ -7704,6 +7784,73 @@ fn stage1_project_reads_stdin_to_string_from_stdlib_io_module() {
     let output = child.wait_with_output().expect("wait for binary");
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "all stdin\n");
+}
+
+#[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_stdin_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("stdlib-stdin-bytes-scalars-app");
+    create_project(&project, Some("stdlib-stdin-bytes-scalars-app")).expect("create project");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/io.ax"
+import "std/string.ax"
+let content: string = read_to_string()
+print scalar_count(string_clone(content))
+match byte_at(string_clone(content), 1) {
+    Some(value) {
+        print "byte some"
+        print value
+    }
+    None {
+        print "byte none"
+    }
+}
+match scalar_at(content, 1) {
+    Some(value) {
+        print "scalar some[" + value + "]"
+    }
+    None {
+        print "scalar none"
+    }
+}
+"#,
+    )
+    .expect("write source");
+
+    let built = build_project(&project).expect("build project once");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    let cases = [
+        ("empty", "", "0\nbyte none\nscalar none\n"),
+        ("ascii", "AZ", "2\nbyte some\n90\nscalar some[Z]\n"),
+        ("multibyte", "é🙂Z", "3\nbyte some\n169\nscalar some[🙂]\n"),
+        (
+            "decomposed",
+            "e\u{0301}Z",
+            "3\nbyte some\n204\nscalar some[\u{0301}]\n",
+        ),
+    ];
+    for (label, input, expected) in cases {
+        let mut child = compiled_binary_command(&built.binary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn compiled binary");
+        {
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(input.as_bytes()).expect("write stdin");
+        } // Close stdin before waiting, including for empty input.
+        let output = child.wait_with_output().expect("wait for binary");
+        assert!(output.status.success(), "{label}: {:?}", output.status);
+        assert_eq!(output.stdout, expected.as_bytes(), "{label}: stdout");
+        assert!(output.stderr.is_empty(), "{label}: {:?}", output.stderr);
+    }
 }
 
 #[test]
