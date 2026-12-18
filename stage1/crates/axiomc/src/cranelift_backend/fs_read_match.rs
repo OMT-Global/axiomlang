@@ -29,7 +29,7 @@ pub(crate) fn lower_i64_fs_read_some_arm_expr(
     )
 }
 
-// Only whole let initializers: do not hoist reads out of nested expressions.
+// Sequence only whole let/return matches, never nested arbitrary expressions.
 pub(crate) fn lower_i64_fs_read_match_let_stmts(
     stmt: &Stmt,
     locals: &mut Vec<CraneliftI64Expr>,
@@ -38,11 +38,52 @@ pub(crate) fn lower_i64_fs_read_match_let_stmts(
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
 ) -> Option<Vec<CraneliftI64Stmt>> {
-    let Stmt::Let { name, ty, expr: Expr::Match { expr: matched, arms, .. }, .. } = stmt
-    else {
+    let Stmt::Let { name, ty, expr, .. } = stmt else {
         return None;
     };
     if !is_i64_exit_type(ty) || local_indexes.contains_key(name) {
+        return None;
+    }
+    let local = local_indexes.len();
+    let stmts = lower_fs_match_into(
+        expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
+    )?;
+    local_indexes.insert(name.clone(), local);
+    locals.push(CraneliftI64Expr::Literal(0));
+    Some(stmts)
+}
+
+fn lower_i64_fs_read_match_return(
+    expr: &Expr,
+    locals: &mut Vec<CraneliftI64Expr>,
+    local_indexes: &HashMap<String, usize>,
+    local_conditions: &HashMap<String, CraneliftI64Condition>,
+    helper_signatures: &HashMap<&str, I64HelperSignature>,
+    static_bindings: &I64StaticBindings,
+) -> Option<I64ExitBody> {
+    let local = local_indexes.len();
+    let stmts = lower_fs_match_into(
+        expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
+    )?;
+    locals.push(CraneliftI64Expr::Literal(0));
+    Some(I64ExitBody::BlockReturn(CraneliftI64ReturnBlock {
+        stmts,
+        result: CraneliftI64Expr::Local(local),
+    }))
+}
+
+fn lower_fs_match_into(
+    expr: &Expr,
+    local: usize,
+    local_indexes: &HashMap<String, usize>,
+    local_conditions: &HashMap<String, CraneliftI64Condition>,
+    helper_signatures: &HashMap<&str, I64HelperSignature>,
+    static_bindings: &I64StaticBindings,
+) -> Option<Vec<CraneliftI64Stmt>> {
+    let Expr::Match { expr: matched, arms, ty } = expr else {
+        return None;
+    };
+    if !is_i64_exit_type(ty) {
         return None;
     }
     let Type::Option(inner) = matched.ty() else {
@@ -61,25 +102,111 @@ pub(crate) fn lower_i64_fs_read_match_let_stmts(
     }
     let path = i64_fs_read_path(matched, static_bindings)?;
     let value = i64_fs_read_file_len_expr(&path.candidate, path.requested_len, static_bindings)?;
-    // Resolve the fallback in the old scope; it remains a lazy Select branch.
-    let fallback = lower_i64_return_value_expr(
-        &none_arm.expr, local_indexes, local_conditions, helper_signatures, static_bindings,
-    )?;
-    let local = local_indexes.len();
-    let selected = CraneliftI64Expr::Select {
-        cond: Box::new(CraneliftI64Condition::Compare(CraneliftI64Compare {
-            op: CraneliftI64CompareOp::Ge,
-            lhs: CraneliftI64Expr::Local(local),
-            rhs: CraneliftI64Expr::Literal(0),
-        })),
-        then_result: Box::new(CraneliftI64Expr::Local(local)),
-        else_result: Box::new(fallback),
+    // Nested supported fallback reads must remain inside this failure branch.
+    let fallback = if let Some(stmts) = lower_fs_match_into(
+        &none_arm.expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
+    ) {
+        stmts
+    } else {
+        let value = lower_i64_return_value_expr(
+            &none_arm.expr, local_indexes, local_conditions, helper_signatures, static_bindings,
+        )?;
+        vec![CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign { local, value })]
     };
-    // Reuse the destination, not a path-keyed cache or an extra public IR slot.
-    local_indexes.insert(name.clone(), local);
-    locals.push(CraneliftI64Expr::Literal(0));
     Some(vec![
         CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign { local, value }),
-        CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign { local, value: selected }),
+        CraneliftI64Stmt::If {
+            cond: CraneliftI64Condition::Compare(CraneliftI64Compare {
+                op: CraneliftI64CompareOp::Ge,
+                lhs: CraneliftI64Expr::Local(local),
+                rhs: CraneliftI64Expr::Literal(0),
+            }),
+            then_body: Vec::new(),
+            else_body: fallback,
+        },
     ])
+}
+
+pub(crate) fn lower_i64_exit_return(
+    expr: &Expr,
+    locals: &mut Vec<CraneliftI64Expr>,
+    local_indexes: &HashMap<String, usize>,
+    local_conditions: &HashMap<String, CraneliftI64Condition>,
+    helper_signatures: &HashMap<&str, I64HelperSignature>,
+    static_bindings: &I64StaticBindings,
+) -> Option<I64ExitBody> {
+    if let Some(body) = lower_i64_fs_read_match_return(
+        expr, locals, local_indexes, local_conditions, helper_signatures, static_bindings,
+    ) {
+        return Some(body);
+    }
+    if let Some(block) = lower_i64_helper_call_slice_index_return_block(
+        expr,
+        locals,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(I64ExitBody::BlockReturn(block));
+    }
+    if let Some(block) = lower_i64_helper_call_array_index_return_block(
+        expr,
+        locals,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(I64ExitBody::BlockReturn(block));
+    }
+    if let Some(block) = lower_i64_helper_call_projection_return_block(
+        expr,
+        locals,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(I64ExitBody::BlockReturn(block));
+    }
+    if let Some(body) = lower_i64_option_match_exit_return(
+        expr,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(body);
+    }
+    if let Some(body) = lower_i64_result_match_exit_return(
+        expr,
+        local_indexes,
+        local_conditions,
+        helper_signatures,
+        static_bindings,
+    ) {
+        return Some(body);
+    }
+    match expr.ty() {
+        Type::Bool => Some(I64ExitBody::IfReturn {
+            cond: lower_i64_condition(
+                expr,
+                local_indexes,
+                local_conditions,
+                helper_signatures,
+                static_bindings,
+            )?,
+            then_result: CraneliftI64Expr::Literal(1),
+            else_result: CraneliftI64Expr::Literal(0),
+        }),
+        ty if is_i64_compatible_type(&ty) => Some(I64ExitBody::Return(lower_i64_expr(
+            expr,
+            local_indexes,
+            local_conditions,
+            helper_signatures,
+            static_bindings,
+        )?)),
+        _ => None,
+    }
 }
