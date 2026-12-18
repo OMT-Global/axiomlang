@@ -174,3 +174,60 @@ fn check_branch_read_run(root: &std::path::Path, binary: &str, status: i32, expe
     let actual: Vec<_> = records.iter().map(|record| record["outcome"].as_str().unwrap()).collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn file_read_match_expression_contexts_evaluate_once() {
+    if which::which("cc").is_err() {
+        assert!(!cfg!(feature = "run-native-tests"), "cc is required");
+        eprintln!("skipping read expression regression: cc unavailable");
+        return;
+    }
+    let read = "match read_file(\"one\") { Some(v) => len(v), None => 77 }";
+    let bodies = [
+        format!("return ({read}) + 1"),
+        format!("let a: int = ({read}) + 1\nreturn a"),
+        format!("return bump({read})"),
+        format!("let a: int = ({read}) + 1\nlet b: int = ({read}) + 1\nreturn a + b"),
+    ];
+    for debug in [false, true] {
+        for (index, body) in bodies.iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            fs::create_dir(root.join("src")).unwrap();
+            fs::write(
+                root.join("axiom.toml"),
+                "[package]\nname = \"read-expr\"\nversion = \"0.1.0\"\n\
+                 [build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n\
+                 [capabilities]\nfs = true\n",
+            ).unwrap();
+            fs::write(
+                root.join("axiom.lock"),
+                "version = 1\n[[package]]\nname = \"read-expr\"\n\
+                 version = \"0.1.0\"\nsource = \"path\"\n",
+            ).unwrap();
+            fs::write(
+                root.join("src/main.ax"),
+                format!("import \"std/fs.ax\"\nfn bump(a: int): int {{\nreturn a + 1\n}}\nfn main(): int {{\n{body}\n}}\n"),
+            ).unwrap();
+            let binary = build_branch_read_fixture(root, debug);
+            for (bytes, length) in [
+                (Some(&b""[..]), 0),
+                (Some(&b"abc"[..]), 3),
+                (Some(&b"\0xyz"[..]), 4),
+                (Some("é🙂Z".as_bytes()), 7),
+                (None, 77),
+            ] {
+                let path = root.join("one");
+                if path.exists() {
+                    fs::remove_file(&path).unwrap();
+                }
+                if let Some(bytes) = bytes {
+                    fs::write(&path, bytes).unwrap();
+                }
+                let count = if index == 3 { 2 } else { 1 };
+                let expected = vec![if bytes.is_some() { "ok" } else { "denied" }; count];
+                check_branch_read_run(root, &binary, (length + 1) * count as i32, &expected);
+            }
+        }
+    }
+}
