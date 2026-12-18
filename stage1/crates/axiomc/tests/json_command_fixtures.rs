@@ -325,6 +325,95 @@ fn run_fixtures_cover_direct_native_success_and_runtime_failure() {
     );
 }
 
+#[cfg(not(windows))]
+#[test]
+fn run_json_preserves_redirected_stdin_and_separate_output_streams() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if which::which("cc").is_err() {
+        assert!(
+            !cfg!(feature = "run-native-tests"),
+            "native run test requires cc"
+        );
+        eprintln!("skipping run stdin test because cc is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cli = env!("CARGO_BIN_EXE_axiomc");
+    let created = Command::new(cli)
+        .current_dir(dir.path())
+        .args(["new", "host-stdin"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let root = dir.path().join("host-stdin");
+    fs::write(
+        root.join("src/main.ax"),
+        r#"import "std/io.ax"
+
+fn main(): int {
+let text: string = read_to_string()
+let bytes: int = len(text)
+print bytes
+let marker: int = eprintln("side")
+return bytes
+}
+"#,
+    )
+    .unwrap();
+
+    let validator = schema_validator();
+    for input in ["Aé🙂".as_bytes(), b"a\0bc", b""] {
+        let run = |json: bool| {
+            let mut command = Command::new(cli);
+            command
+                .arg("run")
+                .arg(&root)
+                .args(["--backend", "cranelift"]);
+            if json {
+                command.arg("--json");
+            }
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("run host program");
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let plain = run(false);
+        assert_eq!(plain.status.code(), Some(input.len() as i32), "{plain:?}");
+        assert_eq!(plain.stdout, format!("{}\n", input.len()).as_bytes());
+        assert_eq!(plain.stderr, b"side\n");
+
+        let captured = run(true);
+        assert_eq!(captured.status.code(), plain.status.code(), "{captured:?}");
+        assert!(captured.stderr.is_empty(), "{captured:?}");
+        let report: Value = serde_json::from_slice(&captured.stdout).expect("one JSON report");
+        assert_matches_stage1_schema(&validator, &report);
+        assert_envelope(&report, "run", input.is_empty());
+        assert_eq!(report["exit_code"], input.len());
+        assert_eq!(
+            report["result"],
+            if input.is_empty() {
+                "success"
+            } else {
+                "failure"
+            }
+        );
+        assert_eq!(
+            report["stdout"],
+            std::str::from_utf8(&plain.stdout).unwrap()
+        );
+        assert_eq!(
+            report["stderr"],
+            std::str::from_utf8(&plain.stderr).unwrap()
+        );
+    }
+}
+
 #[test]
 fn doc_fixtures_cover_public_api_extraction_and_missing_sources() {
     let validator = schema_validator();
