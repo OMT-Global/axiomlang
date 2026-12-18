@@ -845,11 +845,13 @@ def produce_evidence(
             try:
                 payload = json.loads(negative.stdout)
                 negative_ok = (
-                    payload.get("ok") is False
-                    and payload.get("error", {}).get("code") == "target.unsupported"
+                    isinstance(payload, dict)
+                    and payload.get("ok") is False
+                    and isinstance(payload.get("error"), dict)
+                    and payload["error"].get("code") == "target.unsupported"
                     and payload.get("command") == "build"
                 )
-            except (json.JSONDecodeError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 negative_ok = False
         checks["unsupported-target"] = {
             "id": "unsupported-target",
