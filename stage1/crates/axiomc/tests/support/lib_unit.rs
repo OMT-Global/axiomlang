@@ -8006,10 +8006,20 @@ print describe_suffix("right-é", "é")
 print describe_suffix("body-😀Z", "😀Z")
 print describe_suffix("é", "é")
 "#;
-    let source = [source, suffix_cases].concat();
+    let trim_cases = concat!(
+        "\n",
+        "print \"[\" + trim(\"\u{2003}keep e\u{0301}  gap\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{00a0}keep e\u{0301}  gap\u{00a0}\u{2003}\") + \"]\"\n",
+        "print \"[\" + trim(\"\u{2003}\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim(\"\u{200b}keep\u{200b}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{200b}keep\u{00a0}\") + \"]\"\n",
+    );
+    let source = [source, suffix_cases, trim_cases].concat();
     let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
         "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
+        "[keep e\u{0301}  gap]\n[keep e\u{0301}  gap\u{00a0}\u{2003}]\n[]\n[]\n[\u{200b}keep\u{200b}]\n[\u{200b}keep\u{00a0}]\n",
     );
     fs::write(project.join("src/main.ax"), &source).expect("write source");
     fs::write(project.join("src/main_test.ax"), &source).expect("write test");
