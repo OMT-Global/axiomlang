@@ -6679,8 +6679,8 @@ import "std/string.ax"
 match get_env("__AXIOM_TEST_ENV_SCALARS__") {
     Some(value) {
         print "some"
-        print scalar_count(clone_text(value))
-        match byte_at(clone_text(value), 1) {
+        print scalar_count(string_clone(value))
+        match byte_at(string_clone(value), 1) {
             Some(byte) {
                 print "byte[some]"
                 print byte
