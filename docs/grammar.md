@@ -95,9 +95,10 @@ expr           := literal
 Comments start with `//` and run to end-of-line; `//` inside a string literal
 is ordinary text. A comment may stand on its own line or trail a statement,
 declaration, or opening `{`. Lines starting with `///` are doc comments and are
-collected by `axiomc doc`. `#` does not start a comment: a statement line that
-begins with `#` is rejected with a diagnostic pointing at `//`. See
-[stage1.md](stage1.md) for the current implementation scope and known gaps.
+collected by `axiomc doc`. `#` does not start a comment: the compiler and formatter
+reject leading and trailing `#` outside literals and comments, pointing to
+`//` instead. See [stage1.md](stage1.md) for the current implementation scope
+and known gaps.
 Pattern guards and nested destructuring patterns are not supported in the
 current stage1 parser.
 
