@@ -1,0 +1,40 @@
+let result_1: string = match json_parse_string("\"\\uD83D\\uDE00\"") {
+    Some(value) => "pair some " + json_stringify_string(value),
+    None => "pair none"
+}
+print result_1
+let result_2: string = match json_parse_string("\"\\u00E9\"") {
+    Some(value) => "bmp some " + json_stringify_string(value),
+    None => "bmp none"
+}
+print result_2
+let result_3: string = match json_parse_string("\"\\\\u00E9\"") {
+    Some(value) => "literal some " + json_stringify_string(value),
+    None => "literal none"
+}
+print result_3
+let result_4: string = match json_parse_string("\"\\u0061\"") {
+    Some(value) => "decoded some " + json_stringify_string(value),
+    None => "decoded none"
+}
+print result_4
+let result_5: string = match json_parse_string("\"\\uD83D\"") {
+    Some(value) => "lone-high some " + json_stringify_string(value),
+    None => "lone-high none"
+}
+print result_5
+let result_6: string = match json_parse_string("\"\\uDE00\"") {
+    Some(value) => "lone-low some " + json_stringify_string(value),
+    None => "lone-low none"
+}
+print result_6
+let result_7: string = match json_parse_string("\"\\uD83D\\u0041\"") {
+    Some(value) => "mismatched-pair some " + json_stringify_string(value),
+    None => "mismatched-pair none"
+}
+print result_7
+let result_8: string = match json_parse_string("\"\\u12G4\"") {
+    Some(value) => "malformed-hex some " + json_stringify_string(value),
+    None => "malformed-hex none"
+}
+print result_8
