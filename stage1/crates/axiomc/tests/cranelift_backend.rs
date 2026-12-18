@@ -3533,6 +3533,10 @@ stage
 [left  ]
 second
 none
+some[é😀]
+some[]
+some[終🙂]
+none
 "
     );
 }
@@ -4749,7 +4753,12 @@ fn cranelift_backend_metadata_rejects_special_files_without_reading() {
     use std::time::{Duration, Instant};
 
     assert!(which::which("cc").is_ok(), "metadata regression requires native linker");
-    let temp = tempfile::tempdir().expect("tempdir");
+    // Unix socket paths have a small platform limit; macOS TMPDIR can be long.
+    // Keep this fixture private and short without mutating process state.
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("short private socket tempdir");
     let project = temp.path().join("metadata-types");
     write_fs_file_metadata_project(&project);
     for name in ["fifo", "socket", "private.txt", "link.txt"] {
@@ -12077,6 +12086,39 @@ print "missing"
 match string_line_at("first\nsecond", -1) {
 Some(value) {
 print value
+}
+None {
+print "none"
+}
+}
+
+match string_line_at("é😀\n\n終🙂", 0) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 1) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 2) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 3) {
+Some(value) {
+print "some[" + value + "]"
 }
 None {
 print "none"
