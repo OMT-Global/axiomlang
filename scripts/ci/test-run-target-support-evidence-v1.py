@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import ast
 import copy
 import contextlib
 import importlib.util
@@ -301,20 +300,6 @@ class TargetSupportEvidenceTests(unittest.TestCase):
         )
 
     def test_unsupported_target_payload_shapes_record_failed_check(self) -> None:
-        # Execute the actual caller block, without compiler/tool invocations or
-        # copying its predicate into a test-only implementation.
-        tree = ast.parse(RUNNER.read_text(encoding="utf-8"))
-        producer = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                        and node.name == "produce_evidence")
-        branch = next(node for node in producer.body if isinstance(node, ast.If)
-                      and any(isinstance(child, ast.Assign)
-                              and any(isinstance(target, ast.Name) and target.id == "negative_ok"
-                                      for target in child.targets) for child in node.body))
-        start = next(index for index, node in enumerate(branch.body)
-                     if isinstance(node, ast.Assign)
-                     and any(isinstance(target, ast.Name) and target.id == "negative_ok"
-                             for target in node.targets))
-        code = compile(ast.Module(body=branch.body[start:], type_ignores=[]), str(RUNNER), "exec")
         valid = {"ok": False, "command": "build", "error": {"code": "target.unsupported"}}
         cases = [("valid", 1, json.dumps(valid), True), ("other_nonzero", 7, json.dumps(valid), True),
                  ("zero_exit", 0, json.dumps(valid), False), ("malformed", 1, "{", False),
@@ -331,14 +316,15 @@ class TargetSupportEvidenceTests(unittest.TestCase):
             cases.append((f"missing_{field}", 1, json.dumps({k: v for k, v in valid.items() if k != field}), False))
         for name, status, raw, expected in cases:
             with self.subTest(case=name):
-                failures = mock.Mock()
-                checks = {}
-                scope = {"json": json, "negative": subprocess.CompletedProcess([], status, raw, ""),
-                         "checks": checks, "CHECK_CLAIMS": runner.CHECK_CLAIMS,
-                         "report_failure": failures}
-                exec(code, scope)
-                self.assertEqual(checks["unsupported-target"]["status"], "passed" if expected else "failed")
+                negative = subprocess.CompletedProcess([], status, raw, "")
+                with mock.patch.object(runner, "report_failure") as failures:
+                    check = runner.unsupported_target_check(negative)
+                self.assertEqual(check["id"], "unsupported-target")
+                self.assertEqual(check["claim"], runner.CHECK_CLAIMS["unsupported-target"])
+                self.assertEqual(check["status"], "passed" if expected else "failed")
                 self.assertEqual(failures.call_count, 0 if expected else 1)
+                if not expected:
+                    failures.assert_called_once_with("unsupported-target", negative)
 
     def test_invalid_doctor_json_fails_without_aborting_evidence(self) -> None:
         project = "stage1/examples/proof_cli"
