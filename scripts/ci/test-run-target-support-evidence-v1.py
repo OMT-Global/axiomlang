@@ -340,6 +340,17 @@ class TargetSupportEvidenceTests(unittest.TestCase):
                 "target_support": support,
             }
             self.assertTrue(runner.doctor_report_matches(json.dumps(report), host, project))
+            with self.subTest(host=host, case="reversed_catalog"):
+                reversed_report = {
+                    **report,
+                    "target_support": {**support, "supported_targets": list(reversed(rows))},
+                }
+                self.assertTrue(runner.doctor_report_matches(json.dumps(reversed_report), host, project))
+            with self.subTest(host=host, case="numeric_ok"):
+                self.assertFalse(runner.doctor_report_matches(json.dumps({**report, "ok": 1}), host, project))
+            with self.subTest(host=host, case="numeric_host_supported"):
+                numeric_support = {**report, "target_support": {**support, "host_supported": 1}}
+                self.assertFalse(runner.doctor_report_matches(json.dumps(numeric_support), host, project))
             for key in ("schema_version", "command", "project", "target_triple", "target_support"):
                 self.assertFalse(runner.doctor_matches({**report, key: "wrong"}, host, project))
             for key in ("schema_version", "backend", "host_target", "target_selection"):
