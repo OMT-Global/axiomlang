@@ -21,6 +21,11 @@ REQUIRED_PARSE_CODES = {
     "parse.unsupported_syntax",
 }
 REQUIRED_ENVELOPE_FIELDS = {"kind", "message", "path", "line", "column", "end_line", "end_column", "related"}
+SUPPORTED_ASSERTIONS = {
+    "ok_true", "ok_false", "command_check", "statement_count_present",
+    "kind_parse", "kind_type", "kind_ownership", "kind_capability",
+    "start_span_present", "end_span_present", "stable_code_present",
+}
 FORBIDDEN_RUST_TERMS = ("rust enum", "rust module", "serde layout", "syntax.rs")
 
 
@@ -97,6 +102,8 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
     require(path.exists(), f"{name} fixture does not exist: {path}")
     payload = load_json(path)
     assertions = set(fixture["assertions"])
+    unsupported = sorted(assertions - SUPPORTED_ASSERTIONS)
+    require(not unsupported, f"{name} unsupported assertion(s): {', '.join(unsupported)}")
 
     if "ok_true" in assertions:
         require(payload.get("ok") is True, f"{name} must be ok=true")

@@ -239,4 +239,84 @@ if accepted:
 print(f"span CLI controls: {checks} passed across 10 asserted coordinates")
 PY_SPAN
 
+python3 - "$repo_root" "$temp_dir" <<'PY_ASSERTIONS'
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, temporary = map(Path, sys.argv[1:])
+script = root / "scripts/ci/check-diagnostics-syntax-boundary.py"
+snapshot = json.loads((root / "stage1/compiler-contracts/snapshots/diagnostics-syntax.json").read_text())
+optimization = ["-" + "O" * sys.flags.optimize] if sys.flags.optimize else []
+accepted = []
+checks = 0
+
+
+def run_case(name, payload, tokens, label, valid=False, unknown=None):
+    global checks
+    checks += 1
+    fixture_path = temporary / "assertion-fixture.json"
+    fixture_path.write_text(json.dumps(payload))
+    candidate = copy.deepcopy(snapshot)
+    candidate["fixtures"][name] = {"path": str(fixture_path), "assertions": tokens}
+    snapshot_path = temporary / "assertion-snapshot.json"
+    snapshot_path.write_text(json.dumps(candidate))
+    result = subprocess.run([sys.executable, *optimization, str(script), "--snapshot", str(snapshot_path), "--json"],
+                            cwd=root, capture_output=True, text=True, timeout=10)
+    if valid:
+        if result.returncode != 0 or json.loads(result.stdout).get("ok") is not True:
+            raise SystemExit(f"valid assertion {name}/{label} failed: {result.returncode}: {result.stderr}")
+    elif result.returncode == 0:
+        accepted.append(f"{name}/{label}")
+    elif (result.returncode != 1 or result.stdout.strip() or name not in result.stderr
+          or (unknown and (unknown not in result.stderr or "unsupported assertion" not in result.stderr))):
+        raise SystemExit(f"invalid assertion {name}/{label}: expected contextual exit 1 without success JSON: {result.returncode}: {result.stdout} {result.stderr}")
+
+
+def corrupt(payload, token):
+    payload = copy.deepcopy(payload)
+    if token in ("ok_true", "ok_false"):
+        payload["ok"] = token != "ok_true"
+    elif token == "command_check":
+        payload["command"] = "build"
+    elif token == "statement_count_present":
+        payload["statement_count"] = False
+    elif token.startswith("kind_"):
+        payload["error"]["kind"] = "wrong"
+    elif token == "start_span_present":
+        payload["error"]["line"] = 0
+    elif token == "end_span_present":
+        payload["error"]["end_line"] = 0
+    elif token == "stable_code_present":
+        payload["error"]["code"] = None
+    else:
+        raise SystemExit(f"test needs corruption control for assertion {token}")
+    return payload
+
+
+positions = 0
+for name, spec in snapshot["fixtures"].items():
+    payload = json.loads((root / spec["path"]).read_text())
+    tokens = spec["assertions"]
+    run_case(name, payload, list(reversed(tokens)), "reversed", valid=True)
+    for index, token in enumerate(tokens):
+        positions += 1
+        typo = token + "_typo"
+        broken = corrupt(payload, token)
+        run_case(name, broken, tokens, token + "/corrupt-known")
+        renamed = tokens.copy()
+        renamed[index] = typo
+        run_case(name, broken, renamed, token + "/corrupt-typo", unknown=typo)
+        run_case(name, payload, [typo], token + "/unknown-only", unknown=typo)
+        run_case(name, payload, tokens + [typo], token + "/mixed", unknown=typo)
+        run_case(name, payload, [token], token + "/subset", valid=True)
+if positions != 17:
+    raise SystemExit(f"expected 17 assertion positions, got {positions}")
+if accepted:
+    raise SystemExit(f"accepted invalid assertions ({len(accepted)}): {accepted}")
+print(f"assertion-name CLI controls: {checks} passed across {positions} positions")
+PY_ASSERTIONS
+
 echo "check-diagnostics-syntax-boundary regression cases passed"
