@@ -3301,6 +3301,18 @@ fn lower_i64_body(
             Stmt::Let { name, ty, expr, .. }
                 if is_i64_compatible_type(ty) && !seen_runtime_stmt =>
             {
+                if let Some(assigns) = lower_i64_fs_read_match_let_stmts(
+                    stmt,
+                    &mut locals,
+                    &mut local_indexes,
+                    &local_conditions,
+                    helper_signatures,
+                    static_bindings,
+                ) {
+                    lowered_stmts.extend(assigns);
+                    seen_runtime_stmt = true;
+                    continue;
+                }
                 if lower_i64_http_server_listen_local(
                     name,
                     expr,
