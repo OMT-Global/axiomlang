@@ -202,10 +202,9 @@ fn run_one_benchmark(
     if failure.is_none()
         && exceeds_regression_limit(regression_percent, options.max_regression_percent)
     {
-        failure = Some(format!(
-            "benchmark regression {:.2}% exceeds the accepted {:.2}% threshold",
+        failure = Some(regression_limit_message(
             regression_percent.unwrap_or_default(),
-            options.max_regression_percent
+            options.max_regression_percent,
         ));
     }
     BenchResult {
@@ -435,6 +434,20 @@ fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option
     })
 }
 
+fn regression_limit_message(percent: f64, limit: f64) -> String {
+    let rendered_percent = format!("{percent:.2}");
+    let rendered_limit = format!("{limit:.2}");
+    if percent != limit && rendered_percent == rendered_limit {
+        // Display retains distinct float values when two-decimal rounding hides
+        // the reason for a strict failure. Do not change the comparison itself.
+        format!("benchmark regression {percent}% exceeds the accepted {limit}% threshold")
+    } else {
+        format!(
+            "benchmark regression {rendered_percent}% exceeds the accepted {rendered_limit}% threshold"
+        )
+    }
+}
+
 fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_percent: f64) -> bool {
     regression_percent.is_some_and(|percent| percent > max_regression_percent)
 }
@@ -442,7 +455,7 @@ fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_perc
 #[cfg(test)]
 mod tests {
     use super::{
-        BenchOptions, benchmark_regression_percent, exceeds_regression_limit, retry_operation,
+        regression_limit_message, BenchOptions, benchmark_regression_percent, exceeds_regression_limit, retry_operation,
         load_baseline, run_benchmarks, sample_variance,
     };
     use axiomc::project::RunLimits;
@@ -509,6 +522,46 @@ mod tests {
         assert_eq!(
             benchmark_regression_percent(u64::MAX, Some(1)),
             Some((i128::from(u64::MAX) * 100 - 100) as f64),
+        );
+    }
+
+    #[test]
+    fn regression_message_preserves_ordinary_two_decimal_output() {
+        let percent = benchmark_regression_percent(113, Some(100)).unwrap();
+        assert!(exceeds_regression_limit(Some(percent), 10.0));
+        assert_eq!(
+            regression_limit_message(percent, 10.0),
+            "benchmark regression 13.00% exceeds the accepted 10.00% threshold",
+        );
+    }
+
+    #[test]
+    fn regression_message_distinguishes_close_strict_failures() {
+        let percent = benchmark_regression_percent(110, Some(100)).unwrap();
+        assert!(exceeds_regression_limit(Some(percent), 9.999));
+        assert_eq!(
+            regression_limit_message(percent, 9.999),
+            "benchmark regression 10% exceeds the accepted 9.999% threshold",
+        );
+        let adjacent = f64::from_bits(percent.to_bits() + 1);
+        assert!(exceeds_regression_limit(Some(adjacent), percent));
+        assert_eq!(
+            regression_limit_message(adjacent, percent),
+            format!("benchmark regression {adjacent}% exceeds the accepted {percent}% threshold"),
+        );
+        assert_ne!(adjacent.to_string(), percent.to_string());
+    }
+
+    #[test]
+    fn regression_message_does_not_change_exact_tie_policy() {
+        for (median, baseline, limit) in [(110, 100, 10.0), (135, 100, 35.0), (9, 8, 12.5)] {
+            let percent = benchmark_regression_percent(median, Some(baseline));
+            assert_eq!(percent, Some(limit));
+            assert!(!exceeds_regression_limit(percent, limit));
+        }
+        assert_eq!(
+            regression_limit_message(10.0, 10.0),
+            "benchmark regression 10.00% exceeds the accepted 10.00% threshold",
         );
     }
 
