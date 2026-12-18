@@ -430,26 +430,33 @@ fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option
         // Subtract and scale before conversion: ratio-minus-one can round exact
         // threshold ties upward and erase differences between adjacent u64s.
         let scaled_delta = (i128::from(median_ms) - i128::from(baseline_ms)) * 100;
-        // Reduce exactly before either operand is rounded to f64. Large
-        // reducible ratios can otherwise turn an exact threshold tie into a
-        // spurious regression. The signed i128 numerator cannot overflow here.
-        let mut divisor = scaled_delta.abs();
-        let mut remainder = i128::from(baseline_ms);
-        while remainder != 0 {
-            let next = divisor % remainder;
-            divisor = remainder;
-            remainder = next;
+        if scaled_delta == 0 {
+            return 0.0;
         }
-        let numerator = scaled_delta / divisor;
-        let denominator = i128::from(baseline_ms) / divisor;
-        const EXACT_INTEGER_LIMIT: i128 = 1_i128 << 53;
-        if numerator.abs() <= EXACT_INTEGER_LIMIT && denominator <= EXACT_INTEGER_LIMIT {
-            numerator as f64 / denominator as f64
-        } else {
-            // Reduction can change rounding when its operands are not exactly
-            // representable. Preserve the original division in that case.
-            scaled_delta as f64 / baseline_ms as f64
+        let n = scaled_delta.unsigned_abs();
+        let d = u128::from(baseline_ms);
+        let mut exponent = d.leading_zeros() as i32 - n.leading_zeros() as i32;
+        if (n << (-exponent).max(0) as u32) < (d << exponent.max(0) as u32) {
+            exponent -= 1;
         }
+        exponent -= 52;
+        // n < 2^71 and d < 2^64. Normalizing the ratio to a 53-bit
+        // significand keeps shifted operands below 2^117, within u128.
+        let numerator = n << (-exponent).max(0) as u32;
+        let denominator = d << exponent.max(0) as u32;
+        let mut significand = numerator / denominator;
+        let remainder = numerator % denominator;
+        let twice_remainder = remainder * 2;
+        if twice_remainder > denominator
+            || (twice_remainder == denominator && significand % 2 != 0)
+        {
+            significand += 1;
+        }
+        // At most 2^53 (including carry), so conversion is exact. Every
+        // possible percentage here is normal and finite; binary scaling is
+        // exact, leaving only the single ties-even rounding above.
+        let magnitude = significand as f64 * 2.0_f64.powi(exponent);
+        if scaled_delta < 0 { -magnitude } else { magnitude }
     })
 }
 
@@ -634,6 +641,34 @@ mod tests {
         let expected = -5.421010862427522e-18_f64;
         assert_eq!(percent.to_bits(), expected.to_bits());
         assert!(!exceeds_regression_limit(Some(percent), 0.0));
+    }
+
+    #[test]
+    fn regression_percent_does_not_fail_one_tick_below_large_tie() {
+        let percent = benchmark_regression_percent(
+            396_316_767_208_603_746,
+            Some(360_287_970_189_639_770),
+        );
+        assert_eq!(percent, Some(10.0));
+        assert!(!exceeds_regression_limit(percent, 10.0));
+    }
+
+    #[test]
+    fn regression_percent_rounds_halfway_values_to_even_in_both_directions() {
+        let base = 1_u64 << 49;
+        // Exact ratios are halfway between offsets 12/13 and 37/38 ulps
+        // above 100. Even significands select offsets 12 and 38.
+        for (ticks, ulps) in [(1, 12), (3, 38)] {
+            let actual = benchmark_regression_percent(2 * base + ticks, Some(base)).unwrap();
+            let expected = f64::from_bits(100.0_f64.to_bits() + ulps);
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+        let base = 1_u64 << 50;
+        for (ticks, ulps) in [(1, 12), (3, 38)] {
+            let actual = benchmark_regression_percent(base / 2 - ticks, Some(base)).unwrap();
+            let expected = -f64::from_bits(50.0_f64.to_bits() + ulps);
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
     }
 
     #[test]
