@@ -4470,6 +4470,21 @@ fn cranelift_backend_lowers_fs_read_to_runtime_exit_code() {
     );
     assert!(!audit.contains("native-fs"));
     assert!(!audit.contains("runtime-file"));
+    let outcomes = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("parse fs-read audit JSON"))
+        .filter(|record| record["intrinsic"] == "fs_read")
+        .map(|record| {
+            record["outcome"]
+                .as_str()
+                .expect("fs-read outcome string")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outcomes,
+        vec!["ok", "ok", "ok", "denied", "ok", "ok", "ok", "denied", "ok"]
+    );
 }
 
 #[cfg(not(windows))]
