@@ -7723,11 +7723,17 @@ match byte_at(content, 1) {
         print "byte some"
         print value
     }
-    None { print "byte none" }
+    None {
+        print "byte none"
+    }
 }
 match scalar_at(content, 1) {
-    Some(value) { print "scalar some[" + value + "]" }
-    None { print "scalar none" }
+    Some(value) {
+        print "scalar some[" + value + "]"
+    }
+    None {
+        print "scalar none"
+    }
 }
 "#,
     )
@@ -7735,7 +7741,10 @@ match scalar_at(content, 1) {
 
     let built = build_project(&project).expect("build project once");
     assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
-    assert!(built.generated_rust.is_some(), "require generated Rust source");
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
     let cases = [
         ("empty", "", "0\nbyte none\nscalar none\n"),
         ("ascii", "AZ", "2\nbyte some\n90\nscalar some[Z]\n"),
