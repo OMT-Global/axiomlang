@@ -4749,6 +4749,14 @@ fn cranelift_backend_metadata_rejects_special_files_without_reading() {
     use std::time::{Duration, Instant};
 
     assert!(which::which("cc").is_ok(), "metadata regression requires native linker");
+    // Unix socket paths have a small platform limit; macOS TMPDIR can be long.
+    // Keep this fixture private and short without mutating process state.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("short private socket tempdir");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("metadata-types");
     write_fs_file_metadata_project(&project);
