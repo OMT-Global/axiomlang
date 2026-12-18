@@ -440,7 +440,16 @@ fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option
             divisor = remainder;
             remainder = next;
         }
-        (scaled_delta / divisor) as f64 / (i128::from(baseline_ms) / divisor) as f64
+        let numerator = scaled_delta / divisor;
+        let denominator = i128::from(baseline_ms) / divisor;
+        const EXACT_INTEGER_LIMIT: i128 = 1_i128 << 53;
+        if numerator.abs() <= EXACT_INTEGER_LIMIT && denominator <= EXACT_INTEGER_LIMIT {
+            numerator as f64 / denominator as f64
+        } else {
+            // Reduction can change rounding when its operands are not exactly
+            // representable. Preserve the original division in that case.
+            scaled_delta as f64 / baseline_ms as f64
+        }
     })
 }
 
@@ -607,6 +616,24 @@ mod tests {
             assert_eq!(percent, Some(limit));
             assert!(!exceeds_regression_limit(percent, limit));
         }
+    }
+
+    #[test]
+    fn regression_percent_preserves_positive_adjacent_rounding() {
+        let baseline = 18_446_744_073_709_550_615_u64;
+        let percent = benchmark_regression_percent(baseline + 1, Some(baseline)).unwrap();
+        let expected = 5.421010862427522e-18_f64;
+        assert_eq!(percent.to_bits(), expected.to_bits());
+        assert!(exceeds_regression_limit(Some(percent), 0.0));
+    }
+
+    #[test]
+    fn regression_percent_preserves_negative_adjacent_rounding() {
+        let baseline = 18_446_744_073_709_550_615_u64;
+        let percent = benchmark_regression_percent(baseline - 1, Some(baseline)).unwrap();
+        let expected = -5.421010862427522e-18_f64;
+        assert_eq!(percent.to_bits(), expected.to_bits());
+        assert!(!exceeds_regression_limit(Some(percent), 0.0));
     }
 
     #[test]
