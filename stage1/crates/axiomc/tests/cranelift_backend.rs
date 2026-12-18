@@ -3533,6 +3533,10 @@ stage
 [left  ]
 second
 none
+some[é😀]
+some[]
+some[終🙂]
+none
 "
     );
 }
@@ -12082,6 +12086,39 @@ print "missing"
 match string_line_at("first\nsecond", -1) {
 Some(value) {
 print value
+}
+None {
+print "none"
+}
+}
+
+match string_line_at("é😀\n\n終🙂", 0) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 1) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 2) {
+Some(value) {
+print "some[" + value + "]"
+}
+None {
+print "none"
+}
+}
+match string_line_at("é😀\n\n終🙂", 3) {
+Some(value) {
+print "some[" + value + "]"
 }
 None {
 print "none"
