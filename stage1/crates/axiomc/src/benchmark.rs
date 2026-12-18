@@ -198,7 +198,7 @@ fn run_one_benchmark(
         .copied()
         .unwrap_or_default();
     let variance_ms2 = sample_variance(&samples_ms);
-    let regression_percent = benchmark_regression_percent(median_ms, baseline);
+    let regression_percent = sampled_regression_percent(&samples_ms, median_ms, baseline);
     if failure.is_none()
         && exceeds_regression_limit(regression_percent, options.max_regression_percent)
     {
@@ -425,6 +425,14 @@ fn sample_variance(samples: &[u64]) -> f64 {
         / (samples.len() - 1) as f64
 }
 
+fn sampled_regression_percent(samples: &[u64], median: u64, baseline: Option<u64>) -> Option<f64> {
+    if samples.is_empty() {
+        None
+    } else {
+        benchmark_regression_percent(median, baseline)
+    }
+}
+
 fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option<f64> {
     baseline.filter(|baseline_ms| *baseline_ms > 0).map(|baseline_ms| {
         // Subtract and scale before conversion: ratio-minus-one can round exact
@@ -481,6 +489,7 @@ fn exceeds_regression_limit(regression_percent: Option<f64>, max_regression_perc
 #[cfg(test)]
 mod tests {
     use super::{
+        sampled_regression_percent,
         regression_limit_message, BenchOptions, benchmark_regression_percent, exceeds_regression_limit, retry_operation,
         load_baseline, run_benchmarks, sample_variance,
     };
@@ -668,6 +677,55 @@ mod tests {
             let actual = benchmark_regression_percent(base / 2 - ticks, Some(base)).unwrap();
             let expected = -f64::from_bits(50.0_f64.to_bits() + ulps);
             assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn regression_requires_samples_not_a_nonzero_median() {
+        assert_eq!(sampled_regression_percent(&[], 0, Some(100_000)), None);
+        assert_eq!(sampled_regression_percent(&[0], 0, Some(100_000)), Some(-100.0));
+        assert_eq!(sampled_regression_percent(&[110], 110, Some(100)), Some(10.0));
+        assert_eq!(sampled_regression_percent(&[0], 0, None), None);
+    }
+
+    #[test]
+    fn failed_benchmarks_without_samples_omit_regression_with_matching_baseline() {
+        let folder = tempfile::tempdir().expect("temporary project");
+        let project = folder.path();
+        std::fs::create_dir(project.join("src")).unwrap();
+        std::fs::write(project.join("axiom.toml"), r#"[package]
+name = "empty-sample"
+version = "0.1.0"
+[build]
+entry = "src/fibonacci_bench.ax"
+"#).unwrap();
+        std::fs::write(project.join("axiom.lock"), r#"version = 1
+[[package]]
+name = "empty-sample"
+version = "0.1.0"
+source = "path"
+"#).unwrap();
+        std::fs::write(project.join("src/fibonacci_bench.ax"), "let =\n").unwrap();
+        let baseline = project.join("baseline.json");
+        std::fs::write(&baseline, serde_json::json!({
+            "schema_version": super::BASELINE_SCHEMA_VERSION, "version": 1,
+            "benches": [{"id": "src/fibonacci_bench", "median_ms": 100_000}]
+        }).to_string()).unwrap();
+        for warmup in [0, 1] {
+            let report = run_benchmarks(project, &BenchOptions {
+                warmup, iterations: 1, retries: 1, baseline: Some(baseline.clone()),
+                max_regression_percent: 10.0, timeout: Duration::from_secs(1),
+            }).expect("failure remains a benchmark result");
+            assert_eq!(report.failed, 1);
+            let result = &report.benches[0];
+            assert!(!result.ok);
+            assert!(result.samples_ms.is_empty());
+            assert_eq!(result.baseline_median_ms, Some(100_000));
+            assert_eq!(result.regression_percent, None);
+            assert_eq!((result.median_ms, result.p95_ms), (0, 0));
+            assert_eq!(result.variance_ms2, 0.0);
+            assert_eq!(result.retries, 1);
+            assert!(result.error.is_some());
         }
     }
 
