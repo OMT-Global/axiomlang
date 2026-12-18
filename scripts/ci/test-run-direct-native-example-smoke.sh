@@ -178,6 +178,9 @@ with open(os.environ["INVOCATIONS"], "a", encoding="utf-8") as handle:
     handle.write(json.dumps(args) + "\\n")
 command = args[args.index("--") + 1]
 project = args[args.index("--") + 2]
+if os.environ.get("ZERO_COMMAND") == command and os.environ.get("ZERO_PROJECT") == project:
+    print(os.environ["ZERO_REPORT"])
+    raise SystemExit(0)
 if os.environ.get("FAIL_COMMAND") == command and os.environ.get("FAIL_PROJECT") == project:
     print(os.environ["FAIL_REPORT"])
     raise SystemExit(int(os.environ["FAIL_STATUS"]))
@@ -337,9 +340,36 @@ print(json.dumps(payload))
                 if not correct:
                     failures.append(name)
                     print(result.stderr)
+    malformed_cases = 0
+    project = "stage1/examples/stdlib_crypto_hash"
+    offset = projects.index(project) * 4
+    for command, step in (("build", 2), ("test", 4)):
+        for shape, report, reason in (
+            ("array", "[]", "must report a JSON object"),
+            ("null", "null", "must report a JSON object"),
+            ("malformed", "{", "must report valid JSON"),
+        ):
+            malformed_cases += 1
+            invocations.write_text("")
+            result = subprocess.run(["bash", script], env=dict(
+                env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
+                CHECK_PROJECT="", ZERO_COMMAND=command, ZERO_PROJECT=project, ZERO_REPORT=report),
+                text=True, capture_output=True)
+            actual = [json.loads(line) for line in invocations.read_text().splitlines()]
+            expected_stdout = "".join(default_check(p) + "\n" for p in projects[:projects.index(project) + 1])
+            correct = (result.returncode != 0 and actual == expected_invocations[:offset + step]
+                       and f"{command} for {project}" in result.stderr and reason in result.stderr
+                       and "Traceback" not in result.stderr and "Error:" not in result.stderr
+                       and report not in result.stderr and result.stdout == expected_stdout
+                       and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep")
+            name = f"zero_exit_{command}_{shape}"
+            print(f"{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
+            if not correct:
+                failures.append(name)
+                print(result.stderr)
 if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
-print(f"{len(cases) + len(check_reports) + identity_cases + failure_cases} offline behavioral regressions passed; no real cargo or example execution")
+print(f"{len(cases) + len(check_reports) + identity_cases + failure_cases + malformed_cases} offline behavioral regressions passed; no real cargo or example execution")
 PY
 
 echo "direct native example smoke runner regression cases passed"

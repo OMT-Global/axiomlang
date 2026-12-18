@@ -65,8 +65,13 @@ import json
 import sys
 
 report_path, command_name, project = sys.argv[1:]
-with open(report_path, encoding="utf-8") as handle:
-    payload = json.load(handle)
+try:
+    with open(report_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+except (OSError, ValueError, UnicodeError):
+    raise SystemExit(f"{command_name} for {project} must report valid JSON")
+if not isinstance(payload, dict):
+    raise SystemExit(f"{command_name} for {project} must report a JSON object")
 
 if payload.get("backend") != "cranelift":
     raise SystemExit(f"{command_name} for {project} did not use cranelift backend")
