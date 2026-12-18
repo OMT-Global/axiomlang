@@ -8013,20 +8013,13 @@ print describe_suffix("é", "é")
     );
     fs::write(project.join("src/main.ax"), &source).expect("write source");
     fs::write(project.join("src/main_test.ax"), &source).expect("write test");
-    fs::write(
-        project.join("src/main_test.stdout"),
-        expected,
-    )
-    .expect("write golden");
+    fs::write(project.join("src/main_test.stdout"), expected).expect("write golden");
 
     let built = build_project(&project).expect("build project");
     let output = compiled_binary_command(&built.binary)
         .output()
         .expect("run compiled binary");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        expected
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 
     let tests = run_project_tests(&project).expect("run tests");
     assert_eq!(tests.passed, 1);
