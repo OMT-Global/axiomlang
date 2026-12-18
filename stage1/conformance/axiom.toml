@@ -115,6 +115,7 @@ members = [
   "pass/crypto_ed25519_sign_verify",
   "pass/declarative_macros",
   "pass/functions_across_modules",
+  "pass/json_integer_output",
   "pass/json_string_escapes",
   "pass/legacy_core_programs",
   "pass/line_comments",
