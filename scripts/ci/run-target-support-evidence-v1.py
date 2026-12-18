@@ -508,7 +508,7 @@ def native_smoke_status(
             if not isinstance(report, dict):
                 raise TypeError
             reports[name] = report
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, RecursionError, TypeError):
             valid = False
     if valid:
         valid = (
@@ -604,6 +604,30 @@ def doctor_matches(payload: Any, expected_target: str, project: str) -> bool:
         ):
             return False
     return expected_target in TARGETS and not remaining
+
+
+def unsupported_target_check(negative: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    negative_ok = False
+    if negative.returncode != 0:
+        try:
+            payload = json.loads(negative.stdout)
+            negative_ok = (
+                isinstance(payload, dict)
+                and payload.get("ok") is False
+                and isinstance(payload.get("error"), dict)
+                and payload["error"].get("code") == "target.unsupported"
+                and payload.get("command") == "build"
+            )
+        except (ValueError, TypeError, RecursionError):
+            negative_ok = False
+    check = {
+        "id": "unsupported-target",
+        "status": "passed" if negative_ok else "failed",
+        "claim": CHECK_CLAIMS["unsupported-target"],
+    }
+    if not negative_ok:
+        report_failure("unsupported-target", negative)
+    return check
 
 
 def produce_evidence(
@@ -840,24 +864,7 @@ def produce_evidence(
             root,
             environment,
         )
-        negative_ok = False
-        if negative.returncode != 0:
-            try:
-                payload = json.loads(negative.stdout)
-                negative_ok = (
-                    payload.get("ok") is False
-                    and payload.get("error", {}).get("code") == "target.unsupported"
-                    and payload.get("command") == "build"
-                )
-            except (json.JSONDecodeError, TypeError):
-                negative_ok = False
-        checks["unsupported-target"] = {
-            "id": "unsupported-target",
-            "status": "passed" if negative_ok else "failed",
-            "claim": CHECK_CLAIMS["unsupported-target"],
-        }
-        if not negative_ok:
-            report_failure("unsupported-target", negative)
+        checks["unsupported-target"] = unsupported_target_check(negative)
     else:
         checks["unsupported-target"] = {
             "id": "unsupported-target",
