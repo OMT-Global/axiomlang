@@ -7787,6 +7787,73 @@ fn stage1_project_reads_stdin_to_string_from_stdlib_io_module() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_stdin_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("stdlib-stdin-bytes-scalars-app");
+    create_project(&project, Some("stdlib-stdin-bytes-scalars-app")).expect("create project");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/io.ax"
+import "std/string.ax"
+let content: string = read_to_string()
+print scalar_count(string_clone(content))
+match byte_at(string_clone(content), 1) {
+    Some(value) {
+        print "byte some"
+        print value
+    }
+    None {
+        print "byte none"
+    }
+}
+match scalar_at(content, 1) {
+    Some(value) {
+        print "scalar some[" + value + "]"
+    }
+    None {
+        print "scalar none"
+    }
+}
+"#,
+    )
+    .expect("write source");
+
+    let built = build_project(&project).expect("build project once");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    let cases = [
+        ("empty", "", "0\nbyte none\nscalar none\n"),
+        ("ascii", "AZ", "2\nbyte some\n90\nscalar some[Z]\n"),
+        ("multibyte", "é🙂Z", "3\nbyte some\n169\nscalar some[🙂]\n"),
+        (
+            "decomposed",
+            "e\u{0301}Z",
+            "3\nbyte some\n204\nscalar some[\u{0301}]\n",
+        ),
+    ];
+    for (label, input, expected) in cases {
+        let mut child = compiled_binary_command(&built.binary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn compiled binary");
+        {
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(input.as_bytes()).expect("write stdin");
+        } // Close stdin before waiting, including for empty input.
+        let output = child.wait_with_output().expect("wait for binary");
+        assert!(output.status.success(), "{label}: {:?}", output.status);
+        assert_eq!(output.stdout, expected.as_bytes(), "{label}: stdout");
+        assert!(output.stderr.is_empty(), "{label}: {:?}", output.stderr);
+    }
+}
+
+#[test]
 fn stage1_project_imports_synthetic_stdlib_json_module() {
     // `std/json.ax` stays ungated in stage1: parsing and serialising scalar
     // JSON values does not cross a host capability boundary.
