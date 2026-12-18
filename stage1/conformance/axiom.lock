@@ -586,6 +586,11 @@ version = "0.1.0"
 source = "path:pass/functions_across_modules"
 
 [[package]]
+name = "conformance-json-integer-output"
+version = "0.1.0"
+source = "path:pass/json_integer_output"
+
+[[package]]
 name = "conformance-json-string-escapes"
 version = "0.1.0"
 source = "path:pass/json_string_escapes"

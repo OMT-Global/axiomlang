@@ -10881,7 +10881,7 @@ fn checked_in_proof_workload_examples_build_run_and_test() {
 fn conformance_corpus_reports_stable_results() {
     let output = run_project_tests_with_options(&conformance_fixture(), &TestOptions::default())
         .expect("run stage1 conformance corpus");
-    assert_eq!(output.cases.len(), 156);
+    assert_eq!(output.cases.len(), 157);
     let failures: Vec<_> = output
         .cases
         .iter()
@@ -10889,7 +10889,7 @@ fn conformance_corpus_reports_stable_results() {
         .map(|case| format!("{}: {:?}", case.name, case.error))
         .collect();
     assert_eq!(output.failed, 0, "conformance failures: {failures:#?}");
-    assert_eq!(output.passed, 156);
+    assert_eq!(output.passed, 157);
     assert_eq!(
         output
             .cases
@@ -10904,7 +10904,7 @@ fn conformance_corpus_reports_stable_results() {
             .iter()
             .filter(|case| case.expected_stdout.is_some())
             .count(),
-        43
+        44
     );
     assert_eq!(
         output
