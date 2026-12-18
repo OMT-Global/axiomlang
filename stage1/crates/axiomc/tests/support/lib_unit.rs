@@ -7988,22 +7988,38 @@ fn stage1_project_imports_synthetic_stdlib_string_module() {
     )
     .expect("write lockfile");
     let source = "import \"std/string.ax\"\nprint from_int(42)\nprint clone_text(\"agent\")\nprint contains(\"compiler\", \"pile\")\nprint starts_with(\"compiler\", \"com\")\nmatch strip_prefix(\"compiler\", \"com\") {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch strip_suffix(\"compiler\", \"ler\") {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nprint trim(\"  spaced  \")\nprint trim_start(\"  left\")\nmatch line_at(\"first\\nsecond\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch byte_at(\"AZ\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint 0\n}\n}\nprint scalar_count(\"aé🙂\")\nmatch scalar_at(\"aé🙂\", 0) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 2) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 3) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", -1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\n";
-    fs::write(project.join("src/main.ax"), source).expect("write source");
-    fs::write(project.join("src/main_test.ax"), source).expect("write test");
-    fs::write(
-        project.join("src/main_test.stdout"),
+    let suffix_cases = r#"
+fn describe_suffix(text: string, suffix: string): string {
+match strip_suffix(text, suffix) {
+Some(value) {
+return "some[" + value + "]"
+}
+None {
+return "none"
+}
+}
+}
+print describe_suffix("left-é", "é")
+print describe_suffix("right-é", "é")
+print describe_suffix("left-é", "é")
+print describe_suffix("right-é", "é")
+print describe_suffix("body-😀Z", "😀Z")
+print describe_suffix("é", "é")
+"#;
+    let source = [source, suffix_cases].concat();
+    let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
-    )
-    .expect("write golden");
+        "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
+    );
+    fs::write(project.join("src/main.ax"), &source).expect("write source");
+    fs::write(project.join("src/main_test.ax"), &source).expect("write test");
+    fs::write(project.join("src/main_test.stdout"), expected).expect("write golden");
 
     let built = build_project(&project).expect("build project");
     let output = compiled_binary_command(&built.binary)
         .output()
         .expect("run compiled binary");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 
     let tests = run_project_tests(&project).expect("run tests");
     assert_eq!(tests.passed, 1);
