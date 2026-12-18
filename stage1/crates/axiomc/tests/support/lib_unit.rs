@@ -8062,13 +8062,46 @@ return "none"
         "print describe_scalar(\"e\u{0301}\", 0)\n",
         "print describe_scalar(\"e\u{0301}\", 1)\n",
     );
-    let source = [source, suffix_cases, prefix_cases, trim_cases, scalar_cases].concat();
+    let byte_cases = r#"
+fn describe_byte(text: string, index: int): int {
+    match byte_at(text, index) {
+        Some(value) {
+            return value
+        }
+        None {
+            return -1
+        }
+    }
+}
+print scalar_count("é🙂Z")
+print describe_scalar("é🙂Z", 1)
+print describe_byte("é🙂Z", -1)
+print describe_byte("é🙂Z", 0)
+print describe_byte("é🙂Z", 1)
+print describe_byte("é🙂Z", 2)
+print describe_byte("é🙂Z", 3)
+print describe_byte("é🙂Z", 4)
+print describe_byte("é🙂Z", 5)
+print describe_byte("é🙂Z", 6)
+print describe_byte("é🙂Z", 7)
+print describe_byte("", 0)
+"#;
+    let source = [
+        source,
+        suffix_cases,
+        prefix_cases,
+        trim_cases,
+        scalar_cases,
+        byte_cases,
+    ]
+    .concat();
     let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
         "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
         "some[-e\u{0301}🙂]\nsome[-\u{00e9}🙂]\nnone\nnone\nsome[\u{00e9}終]\nsome[]\nnone\nnone\nsome[\u{00e9}終]\n",
         "[keep e\u{0301}  gap]\n[keep e\u{0301}  gap\u{00a0}\u{2003}]\n[]\n[]\n[\u{200b}keep\u{200b}]\n[\u{200b}keep\u{00a0}]\n",
         "3\nsome[\u{2708}]\nsome[\u{fe0f}]\nsome[Z]\nnone\n1\nsome[\u{00e9}]\n2\nsome[e]\nsome[\u{0301}]\n",
+        "3\nsome[🙂]\n-1\n195\n169\n240\n159\n153\n130\n90\n-1\n-1\n",
     );
     fs::write(project.join("src/main.ax"), &source).expect("write source");
     fs::write(project.join("src/main_test.ax"), &source).expect("write test");
