@@ -549,6 +549,75 @@ print outer
 }
 
 #[test]
+fn native_loop_edges_follow_runtime_input_in_one_binary() {
+    let temp = tempfile::tempdir().expect("runtime loop fixture");
+    let project = temp.path().join("runtime-loops");
+    axiomc::new_project::create_project(&project, Some("runtime-loops")).expect("create project");
+    // Each two-digit line identifies a visited (outer, inner) pair. The last
+    // line is the outer counter, including an iteration that exits early.
+    let source = r#"import "std/io.ax"
+
+fn main(): int {
+let limit: int = len(read_to_string())
+let outer: int = 0
+while outer < limit {
+outer = outer + 1
+if outer == 2 {
+continue
+}
+if outer > 3 {
+break
+}
+let inner: int = 0
+while inner < 4 {
+inner = inner + 1
+if inner > limit {
+break
+}
+if inner == 2 {
+continue
+}
+print outer * 10 + inner
+}
+}
+print outer
+return 0
+}
+"#;
+    std::fs::write(project.join("src/main.ax"), source).expect("write loop fixture");
+    let (build, payload) = public_command(&project, "build");
+    assert!(build.status.success(), "{payload}");
+    assert_eq!(payload["backend"], "cranelift");
+    assert_eq!(payload["lowering"]["direct_native_runtime"], true);
+    assert_eq!(payload["lowering"]["legacy_fallback_attempted"], false);
+    assert!(payload["generated_rust"].is_null());
+    let binary = payload["binary"].as_str().expect("native loop binary");
+
+    // Vary stdin only after compilation. The six-byte case needs the outer
+    // break, while the three-byte case must continue both loops independently.
+    let input = temp.path().join("input");
+    for (text, expected) in [
+        ("", "0\n"),
+        ("a", "11\n1\n"),
+        ("ab", "11\n2\n"),
+        ("abc", "11\n13\n31\n33\n3\n"),
+        ("abcd", "11\n13\n14\n31\n33\n34\n4\n"),
+        ("abcdef", "11\n13\n14\n31\n33\n34\n4\n"),
+    ] {
+        std::fs::write(&input, text).expect("write runtime input");
+        let run = std::process::Command::new(binary)
+            .stdin(std::fs::File::open(&input).expect("open runtime input"))
+            .output()
+            .expect("run native loop binary");
+        assert!(
+            run.status.success() && run.stderr.is_empty(),
+            "{text:?}: {run:?}"
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{text:?}");
+    }
+}
+
+#[test]
 fn public_commands_reject_loop_ownership_before_backend_lowering() {
     for (label, source, code) in [
         ("break", "let value: string = \"x\"\nwhile true {\nlet taken: string = value\nbreak\n}\nprint value\n", "use_after_move"),
