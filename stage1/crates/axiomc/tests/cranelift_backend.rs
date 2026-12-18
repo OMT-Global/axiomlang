@@ -4542,6 +4542,84 @@ fn cranelift_backend_reports_scoped_file_metadata_at_runtime() {
     assert!(!audit.contains("compile-time"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cranelift_backend_distinguishes_file_and_parent_metadata_permissions() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("metadata-permissions");
+    write_fs_file_metadata_project(&project);
+    let parent = project.join("src/metadata-dir");
+    let file = parent.join("item");
+    fs::write(&file, "seed").unwrap();
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/fs.ax"
+fn main(): int {
+let present: bool = file_exists("src/metadata-dir/item")
+let size: int = file_size("src/metadata-dir/item")
+print present
+print size
+return 0
+}
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+        .args([
+            "build",
+            project.to_str().unwrap(),
+            "--backend",
+            "cranelift",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "build failed: {output:?}");
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["backend"], "cranelift");
+    assert_eq!(payload["generated_rust"], Value::Null);
+    assert_eq!(
+        payload["lowering"]["execution_mode"],
+        "direct_native_runtime"
+    );
+    assert_eq!(payload["lowering"]["direct_native_runtime"], true);
+    let binary = payload["binary"].as_str().unwrap();
+    // Compare complete values: a process exit code would truncate the size.
+    let run = || Command::new(binary).output();
+    let check = |output: Output, expected: &[u8], phase: &str| {
+        assert!(output.status.success(), "{phase}: {output:?}");
+        assert_eq!(output.stdout, expected, "{phase}");
+    };
+
+    // Change the length after compilation. A stat needs directory search
+    // permission, but does not require read permission on the file.
+    fs::write(&file, "1234567").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+    match fs::File::open(&file) {
+        Ok(_) => {
+            eprintln!("skipping: process can read mode-000 files");
+            return;
+        }
+        Err(err) => assert_eq!(err.kind(), ErrorKind::PermissionDenied),
+    }
+    assert_eq!(fs::metadata(&file).unwrap().len(), 7);
+    check(run().unwrap(), b"true\n7\n", "unreadable file");
+
+    // Restore traversal before asserting so even a failed run can clean up.
+    let original = fs::metadata(&parent).unwrap().permissions();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0)).unwrap();
+    let blocked = fs::metadata(&file);
+    let denied = run();
+    fs::set_permissions(&parent, original).unwrap();
+    assert_eq!(blocked.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    check(denied.unwrap(), b"false\n-1\n", "unsearchable parent");
+    check(run().unwrap(), b"true\n7\n", "restored parent");
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn cranelift_backend_tracks_metadata_after_each_write_and_rejects_non_file_links() {
