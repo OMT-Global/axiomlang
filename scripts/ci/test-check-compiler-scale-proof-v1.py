@@ -19,6 +19,12 @@ assert spec and spec.loader
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
+READINESS_ROWS = (
+    (checker.PRODUCTION_READINESS, "compiler_scale_runtime_proof"),
+    (checker.SELF_HOSTING_READINESS, "compiler_command_surface"),
+    (checker.SELF_HOSTING_READINESS, "compiler_scale_rewrite_fixture"),
+)
+
 
 class CompilerScaleProofTests(unittest.TestCase):
     def copy_contract(self, root: Path) -> dict:
@@ -144,6 +150,88 @@ class CompilerScaleProofTests(unittest.TestCase):
 
     def test_rejects_host_capture(self) -> None:
         self.reject_snapshot(lambda value: value["target_contract"]["package_roles"].append("compiler.rust.runtime"))
+
+    def test_duplicate_promotion_field_fails_through_the_json_command(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.copy_contract(root)
+            path = root / checker.SNAPSHOT
+            original = path.read_text(encoding="utf-8")
+            key = '"readiness_promotable":'
+            self.assertEqual(original.count(key), 1)
+            for duplicate in (key, r'"\u0072eadiness_promotable":'):
+                with self.subTest(duplicate=duplicate):
+                    path.write_text(original.replace(key, f"{duplicate} true, {key}"), encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, str(CHECKER), "--root", temporary, "--json"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr, "")
+                    report = json.loads(result.stdout)
+                    self.assertIs(report["ok"], False)
+                    self.assertIn("duplicate field 'readiness_promotable'", report["error"])
+
+    def test_only_equal_length_and_typed_arrays_are_equal(self) -> None:
+        self.assertTrue(checker.json_equal([False, 3], [False, 3]))
+        self.assertFalse(checker.json_equal([False, 3], [0, 3]))
+        self.assertFalse(checker.json_equal([False, 3], [False]))
+        self.assertFalse(checker.json_equal([False], [False, 3]))
+
+    def test_each_readiness_row_requires_both_proof_gates(self) -> None:
+        contract = "make stage1-compiler-scale-proof-v1"
+        mutation = f"{contract}-test"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.copy_contract(root)
+            for file, name in READINESS_ROWS:
+                path = root / file
+                original = path.read_bytes()
+                payload = json.loads(original)
+                row = next(item for item in payload["rows"] if item["id"] == name)
+                for invalid in (
+                    contract,
+                    mutation,
+                    f"{mutation}-old && {contract}-old",
+                    f"echo {mutation} && {contract}",
+                    f"echo '{mutation} && {contract}'",
+                    f"{mutation} # {contract}",
+                    f"{mutation} || {contract}",
+                    f"{mutation}\n{contract}",
+                    f"{mutation} && && {contract}",
+                    f"{mutation} && make\u00a0stage1-compiler-scale-proof-v1",
+                    f"{mutation} && make -n stage1-compiler-scale-proof-v1",
+                ):
+                    with self.subTest(name=name, command=invalid):
+                        row["validatingCommand"] = invalid
+                        path.write_text(json.dumps(payload), encoding="utf-8")
+                        with self.assertRaisesRegex(checker.ContractError, "gate"):
+                            checker.validate_readiness(root)
+                for valid in (
+                    f"{contract}&&make\tstage1-compiler-scale-proof-v1-test",
+                    f"{mutation} stage1-compiler-scale-proof-v1",
+                ):
+                    with self.subTest(name=name, command=valid):
+                        row["validatingCommand"] = valid
+                        path.write_text(json.dumps(payload), encoding="utf-8")
+                        checker.validate_readiness(root)
+                path.write_bytes(original)
+
+    def test_conflicting_rows_cannot_hide_a_readiness_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.copy_contract(root)
+            for file, name in READINESS_ROWS:
+                path = root / file
+                original = path.read_bytes()
+                payload = json.loads(original)
+                row = next(item for item in payload["rows"] if item["id"] == name)
+                payload["rows"].insert(0, dict(row, status="implemented"))
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.subTest(name=name), self.assertRaisesRegex(checker.ContractError, name):
+                    checker.validate_readiness(root)
+                path.write_bytes(original)
 
     def test_rejects_production_readiness_overclaim(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
