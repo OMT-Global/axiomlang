@@ -430,7 +430,17 @@ fn benchmark_regression_percent(median_ms: u64, baseline: Option<u64>) -> Option
         // Subtract and scale before conversion: ratio-minus-one can round exact
         // threshold ties upward and erase differences between adjacent u64s.
         let scaled_delta = (i128::from(median_ms) - i128::from(baseline_ms)) * 100;
-        scaled_delta as f64 / baseline_ms as f64
+        // Reduce exactly before either operand is rounded to f64. Large
+        // reducible ratios can otherwise turn an exact threshold tie into a
+        // spurious regression. The signed i128 numerator cannot overflow here.
+        let mut divisor = scaled_delta.abs();
+        let mut remainder = i128::from(baseline_ms);
+        while remainder != 0 {
+            let next = divisor % remainder;
+            divisor = remainder;
+            remainder = next;
+        }
+        (scaled_delta / divisor) as f64 / (i128::from(baseline_ms) / divisor) as f64
     })
 }
 
@@ -563,6 +573,40 @@ mod tests {
             regression_limit_message(10.0, 10.0),
             "benchmark regression 10.00% exceeds the accepted 10.00% threshold",
         );
+    }
+
+    #[test]
+    fn regression_percent_preserves_large_reducible_threshold_ties() {
+        let baseline = 112_589_990_684_262_600_u64;
+        assert_eq!(baseline % 100, 0);
+        for limit in [5_u64, 10, 20, 25, 35, 50, 100] {
+            let delta = (baseline / 100) * limit;
+            let percent = benchmark_regression_percent(baseline + delta, Some(baseline));
+            assert_eq!(percent, Some(limit as f64), "limit={limit}");
+            assert!(!exceeds_regression_limit(percent, limit as f64));
+            assert_eq!(
+                benchmark_regression_percent(baseline - delta, Some(baseline)),
+                Some(-(limit as f64)),
+                "improvement={limit}",
+            );
+        }
+        assert_eq!(
+            benchmark_regression_percent(123_848_989_752_688_860, Some(baseline)),
+            Some(10.0),
+        );
+    }
+
+    #[test]
+    fn regression_percent_preserves_large_reducible_fractional_ties() {
+        let baseline = 112_589_990_684_262_600_u64;
+        for (base, delta, limit) in [
+            (baseline, baseline / 8, 12.5),
+            (baseline * 5, (baseline * 5) / 1000, 0.1),
+        ] {
+            let percent = benchmark_regression_percent(base + delta, Some(base));
+            assert_eq!(percent, Some(limit));
+            assert!(!exceeds_regression_limit(percent, limit));
+        }
     }
 
     #[test]
