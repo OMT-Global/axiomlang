@@ -232,6 +232,7 @@ struct Scope {
 pub struct LifecycleRuntime {
     next_id: u64,
     allocation_limit: usize,
+    cleanup_obligations: usize,
     allocations: BTreeMap<u64, Allocation>,
     owners: BTreeMap<OwnerId, Owner>,
     borrows: BTreeMap<BorrowId, Borrow>,
@@ -245,6 +246,7 @@ impl LifecycleRuntime {
         Self {
             next_id: 1,
             allocation_limit,
+            cleanup_obligations: 0,
             allocations: BTreeMap::new(),
             owners: BTreeMap::new(),
             borrows: BTreeMap::new(),
@@ -300,6 +302,7 @@ impl LifecycleRuntime {
             },
         );
         self.scope_entry(ScopeEntry::Owner(owner))?;
+        self.cleanup_obligations += 1;
         self.record(LifecycleOperation {
             operation: "allocate".into(),
             allocation_effect: Some(format!("allocate:{layout}")),
@@ -580,6 +583,7 @@ impl LifecycleRuntime {
             },
         );
         self.scope_entry(ScopeEntry::Resource(resource))?;
+        self.cleanup_obligations += 1;
         self.record(LifecycleOperation {
             operation: "resource-open".into(),
             allocation_effect: None,
@@ -645,6 +649,7 @@ impl LifecycleRuntime {
             ResourceStatus::Active => {
                 let value = self.resource(resource)?.clone();
                 self.resource_mut(resource)?.status = ResourceStatus::Closed;
+                self.cleanup_obligations -= 1;
                 self.record(LifecycleOperation {
                     operation: "resource-close".into(),
                     allocation_effect: None,
@@ -723,15 +728,7 @@ impl LifecycleRuntime {
     }
 
     pub fn outstanding_cleanup_obligations(&self) -> usize {
-        self.owners
-            .values()
-            .filter(|owner| owner.status == OwnerStatus::Active)
-            .count()
-            + self
-                .resources
-                .values()
-                .filter(|resource| resource.status == ResourceStatus::Active)
-                .count()
+        self.cleanup_obligations
     }
 
     pub fn inspect(&self) -> LifecycleInspection {
@@ -797,6 +794,7 @@ impl LifecycleRuntime {
                 .retain(|child| *child != owner);
         }
         self.owner_mut(owner)?.status = OwnerStatus::Dropped;
+        self.cleanup_obligations -= 1;
         self.owner_mut(owner)?.parent = None;
         for child in &children {
             self.owner_mut(*child)?.parent = None;
@@ -1297,5 +1295,61 @@ mod tests {
                 ("scope-exit", 0),
             ]
         );
+    }
+
+    #[test]
+    fn cleanup_counter_matches_active_entries_after_failures_and_recovery() {
+        fn check(runtime: &LifecycleRuntime, expected: usize) {
+            let active = runtime
+                .owners
+                .values()
+                .filter(|owner| owner.status == OwnerStatus::Active)
+                .count()
+                + runtime
+                    .resources
+                    .values()
+                    .filter(|resource| resource.status == ResourceStatus::Active)
+                    .count();
+            assert_eq!(active, expected);
+            assert_eq!(runtime.outstanding_cleanup_obligations(), active);
+        }
+
+        let mut runtime = LifecycleRuntime::new(32);
+        check(&runtime, 0);
+        assert!(runtime.allocate(1, false).is_err());
+        assert!(runtime.open_resource("fs:read", None).is_err());
+        check(&runtime, 0);
+        runtime.enter_scope();
+        let parent = runtime.allocate(2, true).unwrap();
+        check(&runtime, 1);
+        let child = runtime.clone_value(parent).unwrap();
+        check(&runtime, 2);
+        runtime.attach_child(parent, child).unwrap();
+        let resource = runtime.open_resource("fs:read", None).unwrap();
+        check(&runtime, 3);
+        let borrow = runtime.borrow(child, BorrowMode::Shared).unwrap();
+        assert!(runtime.drop_value(parent).is_err());
+        check(&runtime, 3);
+        assert!(runtime.exit_scope(ExitReason::NormalReturn).is_err());
+        check(&runtime, 3);
+        assert!(runtime.allocate(33, false).is_err());
+        assert!(runtime.resize(parent, 33).is_err());
+        check(&runtime, 3);
+        runtime.end_borrow(borrow).unwrap();
+        let moved = runtime.move_value(parent).unwrap();
+        check(&runtime, 3);
+        let resource = runtime.move_resource(resource).unwrap();
+        check(&runtime, 3);
+        runtime.close_resource(resource).unwrap();
+        check(&runtime, 2);
+        assert!(runtime.close_resource(resource).is_err());
+        runtime.drop_resource(resource).unwrap();
+        check(&runtime, 2);
+        runtime.drop_value(moved).unwrap();
+        check(&runtime, 0);
+        assert!(runtime.drop_value(moved).is_err());
+        check(&runtime, 0);
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        check(&runtime, 0);
     }
 }
