@@ -133,6 +133,8 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
     if "start_span_present" in assertions:
         for key in ["path", "line", "column"]:
             require(key in error, f"{name} diagnostic must include {key}")
+        require(isinstance(error["path"], str) and bool(error["path"]),
+                f"{name} diagnostic path must be a nonempty string")
         for key in ["line", "column"]:
             require(type(error[key]) is int and error[key] >= 1,
                     f"{name} diagnostic {key} must be a one-based exact integer")

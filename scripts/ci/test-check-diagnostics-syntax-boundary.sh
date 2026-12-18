@@ -232,8 +232,8 @@ for name, spec in snapshot["fixtures"].items():
     if "start_span_present" in spec["assertions"] and "end_span_present" not in spec["assertions"]:
         for key in ("end_line", "end_column"):
             run_case(name, key, False, valid=True)
-# Existing path contract checks presence, not a new path-value policy.
-run_case("parse_error", "path", None, valid=True)
+# Nonempty paths remain uninterpreted strings, not filesystem assertions.
+run_case("parse_error", "path", "relative file.ax", valid=True)
 if accepted:
     raise SystemExit(f"accepted invalid span coordinates ({len(accepted)}): {accepted}")
 print(f"span CLI controls: {checks} passed across 10 asserted coordinates")
@@ -318,5 +318,70 @@ if accepted:
     raise SystemExit(f"accepted invalid assertions ({len(accepted)}): {accepted}")
 print(f"assertion-name CLI controls: {checks} passed across {positions} positions")
 PY_ASSERTIONS
+
+python3 - "$repo_root" "$temp_dir" <<'PY_PATHS'
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, temporary = map(Path, sys.argv[1:])
+script = root / "scripts/ci/check-diagnostics-syntax-boundary.py"
+snapshot = json.loads((root / "stage1/compiler-contracts/snapshots/diagnostics-syntax.json").read_text())
+optimization = ["-" + "O" * sys.flags.optimize] if sys.flags.optimize else []
+accepted = []
+checks = 0
+
+
+def run_case(name, fixture, value, label, *, missing=False, asserted=True, valid=False):
+    global checks
+    checks += 1
+    payload = copy.deepcopy(fixture)
+    if missing:
+        payload["error"].pop("path", None)
+    else:
+        payload["error"]["path"] = value
+    fixture_path = temporary / "path-fixture.json"
+    fixture_path.write_text(json.dumps(payload))
+    candidate = copy.deepcopy(snapshot)
+    spec = candidate["fixtures"][name]
+    spec["path"] = str(fixture_path)
+    if not asserted:
+        spec["assertions"].remove("start_span_present")
+    snapshot_path = temporary / "path-snapshot.json"
+    snapshot_path.write_text(json.dumps(candidate))
+    result = subprocess.run([sys.executable, *optimization, str(script), "--snapshot", str(snapshot_path), "--json"],
+                            cwd=root, capture_output=True, text=True, timeout=10)
+    if valid:
+        if result.returncode != 0 or json.loads(result.stdout).get("ok") is not True:
+            raise SystemExit(f"valid path {name}/{label} failed: {result.returncode}: {result.stderr}")
+    elif result.returncode == 0:
+        accepted.append(f"{name}/{label}")
+    elif (result.returncode != 1 or result.stdout.strip()
+          or name not in result.stderr or "path" not in result.stderr
+          or ("must include" if missing else "nonempty string") not in result.stderr):
+        raise SystemExit(f"invalid path {name}/{label}: expected contextual exit 1 without success JSON: {result.returncode}: {result.stdout} {result.stderr}")
+
+
+targets = 0
+for name, spec in snapshot["fixtures"].items():
+    if "start_span_present" not in spec["assertions"]:
+        continue
+    targets += 1
+    fixture = json.loads((root / spec["path"]).read_text())
+    for index, value in enumerate([False, True, 0, 1.5, [], {}, ["a.ax"], {"name": "b.ax"}, None, ""]):
+        run_case(name, fixture, value, str(index))
+        run_case(name, fixture, value, "unasserted-" + str(index), asserted=False, valid=True)
+    run_case(name, fixture, None, "missing", missing=True)
+    run_case(name, fixture, None, "unasserted-missing", missing=True, asserted=False, valid=True)
+    for value in ("src/café 雪.ax", "a b.ax", "../src/a.ax", "<stdin>", " "):
+        run_case(name, fixture, value, repr(value), valid=True)
+if targets != 4:
+    raise SystemExit(f"expected four asserted path fixtures, got {targets}")
+if accepted:
+    raise SystemExit(f"accepted invalid paths ({len(accepted)}): {accepted}")
+print(f"path CLI controls: {checks} passed across {targets} asserted fixtures")
+PY_PATHS
 
 echo "check-diagnostics-syntax-boundary regression cases passed"
