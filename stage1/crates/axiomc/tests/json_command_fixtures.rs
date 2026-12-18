@@ -255,6 +255,122 @@ fn build_fixtures_cover_direct_native_target_and_no_fallback_failure() {
     assert!(failure["error"]["message"].is_string());
 }
 
+#[cfg(not(windows))]
+#[test]
+fn workspace_build_json_tracks_transitive_cache_invalidation() {
+    use std::process::Command;
+
+    if which::which("cc").is_err() {
+        assert!(
+            !cfg!(feature = "run-native-tests"),
+            "native cache test requires cc"
+        );
+        eprintln!("skipping workspace cache test because cc is unavailable");
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("temporary workspace");
+    let root = temp.path().canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/workspace");
+    let members = ["", "members/core", "members/util"];
+    for member in members {
+        let package = root.join(member);
+        fs::create_dir_all(package.join("src")).unwrap();
+        for name in ["axiom.toml", "axiom.lock"] {
+            fs::copy(fixture.join(member).join(name), package.join(name)).unwrap();
+        }
+    }
+    // Both the application and core import math, which imports the edited leaf.
+    // The util member shares the workspace but has no dependency on that module.
+    fs::write(
+        root.join("src/main.ax"),
+        "import \"core/math.ax\"\nprint answer()\n",
+    )
+    .unwrap();
+    let core = root.join("members/core/src");
+    fs::write(
+        core.join("main.ax"),
+        "import \"math.ax\"\nprint answer() + 1\n",
+    )
+    .unwrap();
+    fs::write(
+        core.join("math.ax"),
+        "import \"leaf.ax\"\npub fn answer(): int {\nreturn value()\n}\n",
+    )
+    .unwrap();
+    let leaf = core.join("leaf.ax");
+    fs::write(&leaf, "pub fn value(): int {\nreturn 42\n}\n").unwrap();
+    let util = root.join("members/util/src/main.ax");
+    fs::write(&util, "print 7\n").unwrap();
+
+    let validator = schema_validator();
+    let build = |misses: &[&str], expected: [&str; 3]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+            .arg("build")
+            .arg(&root)
+            .args([
+                "--backend",
+                "cranelift",
+                "--locked",
+                "--offline",
+                "--timings",
+                "--json",
+            ])
+            .output()
+            .expect("run workspace build");
+        assert!(
+            output.status.success(),
+            "workspace build failed: {output:?}"
+        );
+        let mut report: Value = serde_json::from_slice(&output.stdout).expect("build JSON");
+        assert_matches_stage1_schema(&validator, &report);
+        assert_envelope(&report, "build", true);
+        assert_eq!(report["cache_misses"], misses.len());
+        assert_eq!(report["cache_hits"], members.len() - misses.len());
+        assert!(report["duration_ms"].is_u64());
+
+        let packages = report["packages"].as_array_mut().unwrap();
+        assert_eq!(packages.len(), members.len());
+        for (member, stdout) in members.into_iter().zip(expected) {
+            let path = root.join(member);
+            let package = packages
+                .iter_mut()
+                .find(|package| Path::new(package["package_root"].as_str().unwrap()) == path)
+                .unwrap_or_else(|| panic!("missing member {}", path.display()));
+            let miss = misses.contains(&member);
+            let status = if miss { "miss" } else { "hit" };
+            assert_eq!(package["cache_status"], status, "{}", path.display());
+            assert!(package["compile_ms"].is_u64());
+            if !miss {
+                assert_eq!(package["compile_ms"], 0);
+            }
+
+            let binary = package["binary"].as_str().expect("member binary");
+            let run = Command::new(binary).output().expect("run member");
+            assert!(run.status.success(), "{binary}: {run:?}");
+            assert_eq!(run.stdout, stdout.as_bytes(), "{binary}");
+            assert!(run.stderr.is_empty(), "{binary}: {run:?}");
+            let fields = package.as_object_mut().unwrap();
+            fields.remove("cache_status");
+            fields.remove("compile_ms");
+        }
+        // Only timing and hit/miss counters may differ on an unchanged rebuild.
+        let fields = report.as_object_mut().unwrap();
+        for key in ["duration_ms", "cache_hits", "cache_misses"] {
+            fields.remove(key);
+        }
+        report
+    };
+
+    let cold = build(&members, ["42\n", "43\n", "7\n"]);
+    assert_eq!(cold, build(&[], ["42\n", "43\n", "7\n"]));
+    fs::write(&leaf, "pub fn value(): int {\nreturn 93\n}\n").unwrap();
+    let edited = build(&["", "members/core"], ["93\n", "94\n", "7\n"]);
+    assert_eq!(edited, build(&[], ["93\n", "94\n", "7\n"]));
+    fs::write(&util, "print 8\n").unwrap();
+    build(&["members/util"], ["93\n", "94\n", "8\n"]);
+}
+
 #[test]
 fn test_fixtures_cover_filter_durations_and_failed_cases() {
     let validator = schema_validator();
