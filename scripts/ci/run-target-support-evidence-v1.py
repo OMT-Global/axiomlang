@@ -508,7 +508,7 @@ def native_smoke_status(
             if not isinstance(report, dict):
                 raise TypeError
             reports[name] = report
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, RecursionError, TypeError):
             valid = False
     if valid:
         valid = (

@@ -299,6 +299,44 @@ class TargetSupportEvidenceTests(unittest.TestCase):
             all(call[0] not in {"cargo", "bash"} or call[:2] == ["cargo", "--version"] for call in calls)
         )
 
+    def test_native_smoke_decoder_failures_record_failure_without_running_artifact(self) -> None:
+        host = "x86_64-unknown-linux-gnu"
+        reports = {
+            "check": json.dumps({"ok": True, "command": "check"}),
+            "build": json.dumps({"ok": True, "command": "build", "backend": "cranelift",
+                                 "target": host, "generated_rust": None, "binary": "unused"}),
+        }
+        loads = json.loads
+        for command in ("check", "build"):
+            for exception in (ValueError, RecursionError, TypeError):
+                with self.subTest(command=command, exception=exception.__name__):
+                    def decode(raw):
+                        if raw == reports[command]:
+                            raise exception("deterministic decoder failure")
+                        return loads(raw)
+
+                    def compiler(argv, *_args):
+                        return subprocess.CompletedProcess(argv, 0, reports[argv[1]], "")
+
+                    with contextlib.ExitStack() as stack:
+                        invoked = stack.enter_context(mock.patch.object(runner, "run_verified_compiler", side_effect=compiler))
+                        stack.enter_context(mock.patch.object(runner.json, "loads", side_effect=decode))
+                        failures = stack.enter_context(mock.patch.object(runner, "report_failure"))
+                        resolve = stack.enter_context(mock.patch.object(runner, "anchored_project_artifact"))
+                        inspect = stack.enter_context(mock.patch.object(runner, "binary_architecture"))
+                        execute = stack.enter_context(mock.patch.object(runner, "run_command"))
+                        result = runner.native_smoke_status(
+                            Path("unused-compiler"), {}, host, runner.TARGETS[host], Path("unused-root"), {},
+                        )
+                    self.assertEqual(result, {"id": "native-smoke", "status": "failed",
+                                              "claim": runner.CHECK_CLAIMS["native-smoke"]})
+                    self.assertEqual([call.args[0][1] for call in invoked.call_args_list], ["check", "build"])
+                    self.assertEqual([call.args[0] for call in failures.call_args_list],
+                                     ["native-smoke-check", "native-smoke-build"])
+                    resolve.assert_not_called()
+                    inspect.assert_not_called()
+                    execute.assert_not_called()
+
     def test_unsupported_target_payload_shapes_record_failed_check(self) -> None:
         valid = {"ok": False, "command": "build", "error": {"code": "target.unsupported"}}
         cases = [("valid", 1, json.dumps(valid), True), ("other_nonzero", 7, json.dumps(valid), True),
