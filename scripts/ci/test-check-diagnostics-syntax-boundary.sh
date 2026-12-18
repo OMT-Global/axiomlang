@@ -166,4 +166,77 @@ for count in (0, 1, 37):
 print("statement_count CLI controls: nine invalid rejected, three integers preserved")
 PY
 
+python3 - "$repo_root" "$temp_dir" <<'PY_SPAN'
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, temporary = map(Path, sys.argv[1:])
+script = root / "scripts/ci/check-diagnostics-syntax-boundary.py"
+snapshot = json.loads((root / "stage1/compiler-contracts/snapshots/diagnostics-syntax.json").read_text())
+fixtures = {name: json.loads((root / spec["path"]).read_text())
+            for name, spec in snapshot["fixtures"].items()}
+positions = []
+for name, spec in snapshot["fixtures"].items():
+    if "start_span_present" in spec["assertions"]:
+        positions.extend((name, key) for key in ("line", "column"))
+    if "end_span_present" in spec["assertions"]:
+        positions.extend((name, key) for key in ("end_line", "end_column"))
+if len(positions) != 10:
+    raise SystemExit(f"expected 10 asserted coordinates, got {len(positions)}")
+optimization = ["-" + "O" * sys.flags.optimize] if sys.flags.optimize else []
+accepted = []
+checks = 0
+
+
+def run_case(name, key, value, *, missing=False, valid=False, reason=None):
+    global checks
+    checks += 1
+    payload = copy.deepcopy(fixtures[name])
+    if missing:
+        payload["error"].pop(key, None)
+    else:
+        payload["error"][key] = value
+    fixture_path = temporary / "span-fixture.json"
+    fixture_path.write_text(json.dumps(payload))
+    candidate = copy.deepcopy(snapshot)
+    candidate["fixtures"][name]["path"] = str(fixture_path)
+    snapshot_path = temporary / "span-snapshot.json"
+    snapshot_path.write_text(json.dumps(candidate))
+    result = subprocess.run([sys.executable, *optimization, str(script), "--snapshot", str(snapshot_path), "--json"],
+                            cwd=root, capture_output=True, text=True, timeout=10)
+    label = f"{name}.{key}={'missing' if missing else repr(value)}"
+    if valid:
+        if result.returncode != 0 or json.loads(result.stdout).get("ok") is not True:
+            raise SystemExit(f"valid {label} failed: {result.returncode}: {result.stderr}")
+    elif result.returncode == 0:
+        accepted.append(label)
+    elif (result.returncode != 1 or result.stdout.strip()
+          or name not in result.stderr or key not in result.stderr
+          or (reason and reason not in result.stderr)):
+        raise SystemExit(f"invalid {label}: expected contextual exit 1 without success JSON: {result.returncode}: {result.stdout} {result.stderr}")
+
+
+for name, key in positions:
+    for value in (True, False, 0, -1, None, 1.5, "1", 1.0):
+        run_case(name, key, value, reason="one-based exact integer")
+    run_case(name, key, None, missing=True, reason="must include")
+    for value in (1, 2, 2147483647):
+        run_case(name, key, value, valid=True)
+# End coordinates not asserted by a fixture remain outside this check's scope.
+for name, spec in snapshot["fixtures"].items():
+    if "start_span_present" in spec["assertions"]:
+        run_case(name, "path", None, missing=True, reason="must include")
+    if "start_span_present" in spec["assertions"] and "end_span_present" not in spec["assertions"]:
+        for key in ("end_line", "end_column"):
+            run_case(name, key, False, valid=True)
+# Existing path contract checks presence, not a new path-value policy.
+run_case("parse_error", "path", None, valid=True)
+if accepted:
+    raise SystemExit(f"accepted invalid span coordinates ({len(accepted)}): {accepted}")
+print(f"span CLI controls: {checks} passed across 10 asserted coordinates")
+PY_SPAN
+
 echo "check-diagnostics-syntax-boundary regression cases passed"
