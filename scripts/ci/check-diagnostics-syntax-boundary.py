@@ -143,6 +143,10 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
             require(key in error, f"{name} diagnostic must include {key}")
             require(type(error[key]) is int and error[key] >= 1,
                     f"{name} diagnostic {key} must be a one-based exact integer")
+    if {"start_span_present", "end_span_present"} <= assertions:
+        start = (error["line"], error["column"])
+        end = (error["end_line"], error["end_column"])
+        require(end >= start, f"{name} diagnostic end span must not precede start span")
     if "stable_code_present" in assertions:
         require(isinstance(error.get("code"), str) and error["code"], f"{name} diagnostic must include stable code")
 

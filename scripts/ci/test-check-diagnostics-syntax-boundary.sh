@@ -199,6 +199,15 @@ def run_case(name, key, value, *, missing=False, valid=False, reason=None):
         payload["error"].pop(key, None)
     else:
         payload["error"][key] = value
+    if valid and {"start_span_present", "end_span_present"} <= set(snapshot["fixtures"][name]["assertions"]):
+        error = payload["error"]
+        start = (error["line"], error["column"])
+        end = (error["end_line"], error["end_column"])
+        if end < start:
+            if key in ("line", "column"):
+                error["end_line"], error["end_column"] = start
+            elif key in ("end_line", "end_column"):
+                error["line"], error["column"] = end
     fixture_path = temporary / "span-fixture.json"
     fixture_path.write_text(json.dumps(payload))
     candidate = copy.deepcopy(snapshot)
@@ -383,5 +392,72 @@ if accepted:
     raise SystemExit(f"accepted invalid paths ({len(accepted)}): {accepted}")
 print(f"path CLI controls: {checks} passed across {targets} asserted fixtures")
 PY_PATHS
+
+python3 - "$repo_root" "$temp_dir" <<'PY_ORDER'
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, temporary = map(Path, sys.argv[1:])
+script = root / "scripts/ci/check-diagnostics-syntax-boundary.py"
+snapshot = json.loads((root / "stage1/compiler-contracts/snapshots/diagnostics-syntax.json").read_text())
+optimization = ["-" + "O" * sys.flags.optimize] if sys.flags.optimize else []
+accepted = []
+checks = 0
+huge = 10 ** 80
+cases = [
+    ((3, 4), (1, 9), False),
+    ((3, 4), (2, 1), False),
+    ((3, 4), (3, 3), False),
+    ((3, 4), (3, 4), True),
+    ((3, 4), (3, 5), True),
+    ((3, 4), (4, 1), True),
+    ((huge, huge), (huge, huge), True),
+    ((huge, huge), (huge + 1, 1), True),
+    ((huge, huge), (huge, huge - 1), False),
+    ((huge, huge), (huge - 1, huge * 100), False),
+]
+targets = 0
+for name, spec in snapshot["fixtures"].items():
+    if not {"start_span_present", "end_span_present"} <= set(spec["assertions"]):
+        continue
+    targets += 1
+    fixture = json.loads((root / spec["path"]).read_text())
+    for start, end, ordered in cases:
+        for omitted, drop_fields in [(None, False), ("start", False), ("end", False),
+                                     ("start", True), ("end", True)]:
+            checks += 1
+            payload = copy.deepcopy(fixture)
+            payload["error"].update(line=start[0], column=start[1], end_line=end[0], end_column=end[1])
+            candidate = copy.deepcopy(snapshot)
+            if omitted:
+                candidate["fixtures"][name]["assertions"].remove(omitted + "_span_present")
+                if drop_fields:
+                    for key in (("line", "column", "path") if omitted == "start" else ("end_line", "end_column")):
+                        payload["error"].pop(key, None)
+            fixture_path = temporary / "order-fixture.json"
+            fixture_path.write_text(json.dumps(payload))
+            candidate["fixtures"][name]["path"] = str(fixture_path)
+            snapshot_path = temporary / "order-snapshot.json"
+            snapshot_path.write_text(json.dumps(candidate))
+            result = subprocess.run([sys.executable, *optimization, str(script), "--snapshot", str(snapshot_path), "--json"],
+                                    cwd=root, capture_output=True, text=True, timeout=10)
+            label = f"{name} start={start} end={end} omitted={omitted} absent={drop_fields}"
+            if ordered or omitted:
+                if result.returncode != 0 or json.loads(result.stdout).get("ok") is not True:
+                    raise SystemExit(f"valid order {label}: {result.returncode}: {result.stderr}")
+            elif result.returncode == 0:
+                accepted.append(label)
+            elif (result.returncode != 1 or result.stdout.strip() or name not in result.stderr
+                  or "end span" not in result.stderr or "start span" not in result.stderr):
+                raise SystemExit(f"invalid order {label}: expected contextual exit 1 without success JSON: {result.returncode}: {result.stdout} {result.stderr}")
+if not targets:
+    raise SystemExit("no paired-span fixture tested")
+if accepted:
+    raise SystemExit(f"accepted reversed spans ({len(accepted)}): {accepted}")
+print(f"span-order CLI controls: {checks} passed across {targets} paired fixture(s)")
+PY_ORDER
 
 echo "check-diagnostics-syntax-boundary regression cases passed"
