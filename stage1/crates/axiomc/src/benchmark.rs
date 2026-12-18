@@ -698,6 +698,7 @@ name = "empty-sample"
 version = "0.1.0"
 [build]
 entry = "src/fibonacci_bench.ax"
+out_dir = "dist"
 "#).unwrap();
         std::fs::write(project.join("axiom.lock"), r#"version = 1
 [[package]]
@@ -726,6 +727,9 @@ source = "path"
             assert_eq!(result.variance_ms2, 0.0);
             assert_eq!(result.retries, 1);
             assert!(result.error.is_some());
+            let error = result.error.as_deref().expect("parser failure diagnostic");
+            assert!(error.contains("fibonacci_bench.ax"), "{error}");
+            assert!(error.contains("let binding is missing ':'"), "{error}");
         }
     }
 
