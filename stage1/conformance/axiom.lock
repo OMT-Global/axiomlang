@@ -586,6 +586,11 @@ version = "0.1.0"
 source = "path:pass/functions_across_modules"
 
 [[package]]
+name = "conformance-json-string-escapes"
+version = "0.1.0"
+source = "path:pass/json_string_escapes"
+
+[[package]]
 name = "conformance-legacy-core-programs"
 version = "0.1.0"
 source = "path:pass/legacy_core_programs"
@@ -739,6 +744,11 @@ source = "path:pass/string_local_reassignment"
 name = "conformance-string-param-by-value"
 version = "0.1.0"
 source = "path:pass/string_param_by_value"
+
+[[package]]
+name = "conformance-string-starts-with"
+version = "0.1.0"
+source = "path:pass/string_starts_with"
 
 [[package]]
 name = "conformance-struct-field-access"

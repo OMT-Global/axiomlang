@@ -1,0 +1,8 @@
+pair some "😀"
+bmp some "é"
+literal some "\\u00E9"
+decoded some "a"
+lone-high none
+lone-low none
+mismatched-pair none
+malformed-hex none
