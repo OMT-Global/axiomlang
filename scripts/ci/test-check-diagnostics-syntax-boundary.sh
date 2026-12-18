@@ -121,7 +121,8 @@ fixture = json.loads((root / snapshot["fixtures"]["check_success"]["path"]).read
 accepted_invalid = []
 
 for name, value in [("true", True), ("false", False), ("null", None),
-                    ("fraction", 1.5), ("string", "1"), ("missing", None)]:
+                    ("fraction", 1.5), ("integral_float", 1.0), ("negative", -1),
+                    ("negative_min", -2147483648), ("string", "1"), ("missing", None)]:
     payload = copy.deepcopy(fixture)
     if name == "missing":
         payload.pop("statement_count", None)
@@ -144,7 +145,7 @@ for name, value in [("true", True), ("false", False), ("null", None),
             raise SystemExit(f"invalid statement_count case {name}: missing statement_count diagnostic: {result.stderr}")
 
 if accepted_invalid:
-    raise SystemExit(f"accepted invalid statement counts ({len(accepted_invalid)} of 6): {accepted_invalid}")
+    raise SystemExit(f"accepted invalid statement counts ({len(accepted_invalid)} of 9): {accepted_invalid}")
 
 for count in (0, 1, 37):
     payload = copy.deepcopy(fixture)
@@ -162,7 +163,7 @@ for count in (0, 1, 37):
     if json.loads(result.stdout)["ok"] is not True:
         raise SystemExit(f"valid statement_count {count}: expected JSON ok=true, got {result.stdout}")
 
-print("statement_count CLI controls: six invalid rejected, three integers preserved")
+print("statement_count CLI controls: nine invalid rejected, three integers preserved")
 PY
 
 echo "check-diagnostics-syntax-boundary regression cases passed"

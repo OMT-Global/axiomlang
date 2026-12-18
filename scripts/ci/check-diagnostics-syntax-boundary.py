@@ -106,7 +106,10 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
         require(payload.get("command") == "check", f"{name} must be a check payload")
     if "statement_count_present" in assertions:
         statement_count = payload.get("statement_count")
-        require(isinstance(statement_count, int) and not isinstance(statement_count, bool), f"{name} must include statement_count")
+        require(
+            type(statement_count) is int and statement_count >= 0,
+            f"{name} must include statement_count as a nonnegative exact integer",
+        )
 
     error = payload.get("error")
     if any(assertion.startswith("kind_") or assertion.endswith("_span_present") or assertion == "stable_code_present" for assertion in assertions):
