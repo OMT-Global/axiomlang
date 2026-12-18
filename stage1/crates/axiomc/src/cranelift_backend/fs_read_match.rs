@@ -329,3 +329,6 @@ pub(crate) fn lower_i64_exit_return(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;
