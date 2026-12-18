@@ -44,7 +44,7 @@ import sys
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         payload = json.load(handle)
-except (OSError, ValueError, UnicodeError):
+except (OSError, ValueError, UnicodeError, RecursionError):
     payload = None
 if isinstance(payload, dict):
     error = payload.get("error")
@@ -68,7 +68,7 @@ report_path, command_name, project = sys.argv[1:]
 try:
     with open(report_path, encoding="utf-8") as handle:
         payload = json.load(handle)
-except (OSError, ValueError, UnicodeError):
+except (OSError, ValueError, UnicodeError, RecursionError):
     raise SystemExit(f"{command_name} for {project} must report valid JSON")
 if not isinstance(payload, dict):
     raise SystemExit(f"{command_name} for {project} must report a JSON object")
@@ -124,8 +124,8 @@ report_path, project = sys.argv[1:]
 try:
     with open(report_path, encoding="utf-8") as handle:
         payload = json.load(handle)
-except (ValueError, UnicodeError) as error:
-    raise SystemExit(f"check for {project} must report valid JSON: {error}")
+except (ValueError, UnicodeError, RecursionError):
+    raise SystemExit(f"check for {project} must report valid JSON")
 if not isinstance(payload, dict) or payload.get("ok") is not True:
     raise SystemExit(f"check for {project} must report an object with ok: true")
 for field, expected in (("command", "check"), ("project", project)):

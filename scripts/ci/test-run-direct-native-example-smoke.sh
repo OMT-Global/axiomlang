@@ -367,9 +367,56 @@ print(json.dumps(payload))
             if not correct:
                 failures.append(name)
                 print(result.stderr)
+    # Inject only json.load failures on a marker report, independent of Python's
+    # accelerator and recursion limit. Other decoding and fake argv stay real.
+    decoder = root / "decoder"
+    decoder.mkdir()
+    (decoder / "sitecustomize.py").write_text("""import json
+_original_load = json.load
+def load(handle, *args, **kwargs):
+    position = handle.tell()
+    marker = handle.read()
+    handle.seek(position)
+    if marker.strip() == 'DEPTH_REPORT_SECRET':
+        raise RecursionError('DEPTH_EXCEPTION_SECRET')
+    return _original_load(handle, *args, **kwargs)
+json.load = load
+""")
+    depth_cases = 0
+    for command, step in (("check", 1), ("build", 2), ("test", 4)):
+        for status in (0, 37):
+            depth_cases += 1
+            invocations.write_text("")
+            injection = ({"ZERO_COMMAND": command, "ZERO_PROJECT": project,
+                          "ZERO_REPORT": "DEPTH_REPORT_SECRET"} if status == 0 else
+                         {"FAIL_COMMAND": command, "FAIL_PROJECT": project,
+                          "FAIL_REPORT": "DEPTH_REPORT_SECRET", "FAIL_STATUS": str(status)})
+            result = subprocess.run(["bash", script], env=dict(
+                env, BUILD_REPORT=json.dumps(valid_build), TEST_REPORT=json.dumps(valid_test),
+                CHECK_PROJECT="", PYTHONPATH=str(decoder), **injection),
+                text=True, capture_output=True)
+            actual = [json.loads(line) for line in invocations.read_text().splitlines()]
+            stdout_projects = projects[:projects.index(project) + (command != "check")]
+            expected_stdout = "".join(default_check(p) + "\n" for p in stdout_projects)
+            diagnostic = ("must report valid JSON" if status == 0 else
+                          f"failed with exit status {status}")
+            correct = (result.returncode == (status or 1)
+                       and actual == expected_invocations[:offset + step]
+                       and f"{command} for {project}" in result.stderr
+                       and diagnostic in result.stderr
+                       and "Traceback" not in result.stderr
+                       and "DEPTH_" not in result.stderr + result.stdout
+                       and "backend.runtime_lowering_required" not in result.stderr
+                       and result.stdout == expected_stdout
+                       and list(reports.iterdir()) == [sentinel] and sentinel.read_text() == "keep")
+            name = f"depth_{command}_{status}"
+            print(f"{name}: {'PASS' if correct else 'FAIL'} (exit={result.returncode}, fake cargo calls={len(actual)})")
+            if not correct:
+                failures.append(name)
+                print(result.stderr)
 if failures:
     raise SystemExit("behavioral regression failures: " + ", ".join(failures))
-print(f"{len(cases) + len(check_reports) + identity_cases + failure_cases + malformed_cases} offline behavioral regressions passed; no real cargo or example execution")
+print(f"{len(cases) + len(check_reports) + identity_cases + failure_cases + malformed_cases + depth_cases} offline behavioral regressions passed; no real cargo or example execution")
 PY
 
 echo "direct native example smoke runner regression cases passed"
