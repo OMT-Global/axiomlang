@@ -98,6 +98,10 @@
 //! * `std/encoding.ax` — URL query and path percent-encoding helpers.
 //! * `std/cli.ax` — access to process arguments forwarded by `axiomc run`.
 
+pub(crate) mod json_scalar;
+#[cfg(all(test, not(windows)))]
+mod json_scalar_tests;
+
 use std::path::{Path, PathBuf};
 
 /// Sentinel path component used as the synthetic stdlib package root.

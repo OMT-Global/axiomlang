@@ -438,6 +438,12 @@ execution-mode evidence for the particular program and target.
 - `stage1/examples/stdlib_crypto_random`, `stage1/examples/stdlib_crypto_signature`, and `stage1/examples/stdlib_crypto_aead` extend AG4.1 with checked-in stdlib examples for `random_bytes(...)`/`random_u64()`, Ed25519 signing and verification, and AES-256-GCM seal/open round-trips. They stay subject to the importing package's `[capabilities] crypto` flag and are part of the focused direct-native example smoke.
 - `stage1/examples/stdlib_io` extends AG4.1 with `import "std/io.ax"`, bringing `println(text)`, `eprintln(text)`, `readline()`, and `read_to_string()` into scope without any capability opt-in — `std/io.ax` is the first stdlib module not tied to a capability flag, matching the ambient status of the `print` statement.
 - `stage1/examples/stdlib_json` extends AG4.1 with `import "std/json.ax"`, bringing ungated scalar/string JSON parsing and serialization helpers into scope without waiting for AG2 generics or a first-class JSON value type. It is part of the focused direct-native example smoke.
+  `parse_int` and `parse_field_int` accept signed 64-bit integer tokens.
+  A minus sign is optional. Zero, including `-0`, must stand alone.
+  Only space, tab, line feed and carriage return may surround the token.
+  A leading plus, extra leading zeros, a fraction, an exponent or an
+  out-of-range value produces `None`. Use `std/serdes.ax` for structured
+  document errors.
 - `stage1/examples/stdlib_serdes` adds `import "std/serdes.ax"` with a native `Value` union, `to_json`, `stringify`, and `from_json` coverage for object maps, arrays, scalars, surrogate-pair string escapes, scientific-notation numbers, and trailing whitespace.
 - `stage1/examples/stdlib_outcome` proves the public outcome/result helper surface and is part of the focused direct-native example smoke.
 - `stage1/examples/stdlib_regex` extends AG4.1 with `import "std/regex.ax"`, bringing ungated linear-time `is_match`, `find`, and `replace_all` helpers into scope for agent-safe text matching. It is part of the focused direct-native example smoke.
