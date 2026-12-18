@@ -231,3 +231,69 @@ fn file_read_match_expression_contexts_evaluate_once() {
         }
     }
 }
+
+#[test]
+fn eager_read_operands_preserve_order_and_distinct_calls() {
+    if which::which("cc").is_err() {
+        assert!(!cfg!(feature = "run-native-tests"), "cc is required");
+        eprintln!("skipping eager operand regression: cc unavailable");
+        return;
+    }
+    let m = "match read_file(\"one\") { Some(v) => len(v), None => 77 }";
+    let n = "match read_file(\"another\") { Some(v) => len(v), None => 77 }";
+    let bodies = [
+        format!("return 1 + ({m})"),
+        format!("let a: int = 1 + ({m})\nreturn a"),
+        format!("return ({m}) - 1 + 2"),
+        format!("return ({m}) + ({n})"),
+        format!("return ({n}) + ({m})"),
+        format!("return plus({m}, {n})"),
+        format!("return plus(1, {m})"),
+        format!("return plus(touch(), {m})"),
+    ];
+    for debug in [false, true] {
+        for (index, body) in bodies.iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            fs::create_dir(root.join("src")).unwrap();
+            fs::write(
+                root.join("axiom.toml"),
+                "[package]\nname = \"read-operands\"\nversion = \"0.1.0\"\n\
+                 [build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n\
+                 [capabilities]\nfs = true\n",
+            ).unwrap();
+            fs::write(
+                root.join("axiom.lock"),
+                "version = 1\n[[package]]\nname = \"read-operands\"\n\
+                 version = \"0.1.0\"\nsource = \"path\"\n",
+            ).unwrap();
+            fs::write(
+                root.join("src/main.ax"),
+                format!("import \"std/fs.ax\"\nfn plus(a: int, b: int): int {{\nreturn a + b\n}}\nfn touch(): int {{\nreturn {n}\n}}\nfn main(): int {{\n{body}\n}}\n"),
+            ).unwrap();
+            let binary = build_branch_read_fixture(root, debug);
+            fs::write(root.join("another"), "12345").unwrap();
+            for (bytes, length) in [
+                (Some(&b""[..]), 0), (Some(&b"abc"[..]), 3),
+                (Some(&b"\0xyz"[..]), 4), (Some("é🙂Z".as_bytes()), 7), (None, 77),
+            ] {
+                let path = root.join("one");
+                if path.exists() { fs::remove_file(&path).unwrap(); }
+                if let Some(bytes) = bytes { fs::write(&path, bytes).unwrap(); }
+                let outcome = if bytes.is_some() { "ok" } else { "denied" };
+                let (status, outcomes, paths) = match index {
+                    3 | 5 => (length + 5, vec![outcome, "ok"], vec!["string:3", "string:7"]),
+                    4 | 7 => (length + 5, vec!["ok", outcome], vec!["string:7", "string:3"]),
+                    _ => (length + 1, vec![outcome], vec!["string:3"]),
+                };
+                check_branch_read_run(root, &binary, status, &outcomes);
+                let audit = fs::read_to_string(root.join("branch-audit.jsonl")).unwrap();
+                let records: Vec<Value> = audit.lines()
+                    .map(|line| serde_json::from_str(line).unwrap()).collect();
+                let actual: Vec<_> = records.iter()
+                    .map(|record| record["args"]["path"].as_str().unwrap()).collect();
+                assert_eq!(actual, paths);
+            }
+        }
+    }
+}

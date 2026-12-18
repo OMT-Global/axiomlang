@@ -29,7 +29,7 @@ pub(crate) fn lower_i64_fs_read_some_arm_expr(
     )
 }
 
-// Sequence only whole let/return matches, never nested arbitrary expressions.
+// Sequence bounded eager trees only at whole-let/terminal-return sites.
 pub(crate) fn lower_i64_fs_read_match_let_stmts(
     stmt: &Stmt,
     locals: &mut Vec<CraneliftI64Expr>,
@@ -44,12 +44,21 @@ pub(crate) fn lower_i64_fs_read_match_let_stmts(
     if !is_i64_exit_type(ty) || local_indexes.contains_key(name) {
         return None;
     }
-    let local = local_indexes.len();
-    let stmts = lower_fs_read_context_into(
-        expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
+    let mut trial_locals = locals.clone();
+    let mut trial_indexes = local_indexes.clone();
+    let block = lower_i64_fs_read_match_return_block(
+        expr, &mut trial_locals, &mut trial_indexes, local_conditions,
+        helper_signatures, static_bindings,
     )?;
-    local_indexes.insert(name.clone(), local);
-    locals.push(CraneliftI64Expr::Literal(0));
+    let local = trial_indexes.len();
+    trial_indexes.insert(name.clone(), local);
+    trial_locals.push(CraneliftI64Expr::Literal(0));
+    let mut stmts = block.stmts;
+    stmts.push(CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign {
+        local, value: block.result,
+    }));
+    *locals = trial_locals;
+    *local_indexes = trial_indexes;
     Some(stmts)
 }
 
@@ -61,62 +70,98 @@ pub(crate) fn lower_i64_fs_read_match_return_block(
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
 ) -> Option<CraneliftI64ReturnBlock> {
-    let local = local_indexes.len();
-    let stmts = lower_fs_read_context_into(
-        expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
+    let mut trial_locals = locals.clone();
+    let mut trial_indexes = local_indexes.clone();
+    let mut stmts = Vec::new();
+    let mut found_read = false;
+    let result = lower_fs_eager_value(
+        expr, &mut trial_locals, &mut trial_indexes, local_conditions,
+        helper_signatures, static_bindings, &mut stmts, &mut found_read,
     )?;
-    // Terminal-only scratch binding: keep the scoped map and slots in step.
-    let mut name = format!("__axiom_fs_read_return_{local}");
-    while local_indexes.contains_key(&name) {
-        name.push('_');
+    if !found_read {
+        return None;
     }
-    local_indexes.insert(name, local);
-    locals.push(CraneliftI64Expr::Literal(0));
-    Some(CraneliftI64ReturnBlock {
-        stmts,
-        result: CraneliftI64Expr::Local(local),
-    })
+    *locals = trial_locals;
+    *local_indexes = trial_indexes;
+    Some(CraneliftI64ReturnBlock { stmts, result })
 }
 
-// Only a left match plus literal RHS, or a sole resolved helper argument.
-// This setup is emitted exactly where the whole let/return is evaluated.
-fn lower_fs_read_context_into(
+// Every eager child is materialized in source order, including arithmetic
+// checks and helper effects. No setup is moved across a lazy expression.
+fn lower_fs_eager_value(
     expr: &Expr,
-    local: usize,
-    local_indexes: &HashMap<String, usize>,
-    local_conditions: &HashMap<String, CraneliftI64Condition>,
-    helper_signatures: &HashMap<&str, I64HelperSignature>,
-    static_bindings: &I64StaticBindings,
-) -> Option<Vec<CraneliftI64Stmt>> {
-    if let Some(stmts) = lower_fs_match_into(
-        expr, local, local_indexes, local_conditions, helper_signatures, static_bindings,
-    ) {
-        return Some(stmts);
-    }
-    let mut rewritten = expr.clone();
-    let matched = match &mut rewritten {
-        Expr::BinaryAdd { op: ArithmeticOp::Add, lhs, rhs, .. }
-            if matches!(rhs.as_ref(), Expr::Literal(LiteralValue::Int(_))) => lhs.as_mut(),
-        Expr::Call { name, args, .. }
-            if args.len() == 1 && helper_signatures.contains_key(name.as_str()) => &mut args[0],
-        _ => return None,
+    locals: &mut Vec<CraneliftI64Expr>,
+    indexes: &mut HashMap<String, usize>,
+    conditions: &HashMap<String, CraneliftI64Condition>,
+    signatures: &HashMap<&str, I64HelperSignature>,
+    bindings: &I64StaticBindings,
+    stmts: &mut Vec<CraneliftI64Stmt>,
+    found_read: &mut bool,
+) -> Option<CraneliftI64Expr> {
+    let local = indexes.len();
+    let read = lower_fs_match_into(expr, local, indexes, conditions, signatures, bindings);
+    let value = if let Some(read) = read {
+        stmts.extend(read);
+        *found_read = true;
+        None
+    } else {
+        let rewritten = match expr {
+            Expr::Literal(LiteralValue::Int(_)) | Expr::VarRef { .. }
+                if is_i64_exit_type(&expr.ty()) => expr.clone(),
+            Expr::BinaryAdd { op, lhs, rhs, ty }
+                if matches!(op, ArithmeticOp::Add | ArithmeticOp::Sub)
+                    && is_i64_exit_type(ty) => {
+                let left = lower_fs_eager_value(
+                    lhs, locals, indexes, conditions, signatures, bindings, stmts, found_read,
+                )?;
+                let right = lower_fs_eager_value(
+                    rhs, locals, indexes, conditions, signatures, bindings, stmts, found_read,
+                )?;
+                Expr::BinaryAdd {
+                    op: *op, lhs: Box::new(fs_eager_local_expr(left, indexes, lhs.ty())?),
+                    rhs: Box::new(fs_eager_local_expr(right, indexes, rhs.ty())?), ty: ty.clone(),
+                }
+            }
+            Expr::Call { name, args, ty }
+                if signatures.contains_key(name.as_str()) && is_i64_exit_type(ty) => {
+                let mut lowered = Vec::new();
+                for arg in args {
+                    let value = lower_fs_eager_value(
+                        arg, locals, indexes, conditions, signatures, bindings, stmts, found_read,
+                    )?;
+                    lowered.push(fs_eager_local_expr(value, indexes, arg.ty())?);
+                }
+                Expr::Call { name: name.clone(), args: lowered, ty: ty.clone() }
+            }
+            _ => return None,
+        };
+        Some(lower_i64_return_value_expr(&rewritten, indexes, conditions, signatures, bindings)?)
     };
-    let mut stmts = lower_fs_match_into(
-        matched, local, local_indexes, local_conditions, helper_signatures, static_bindings,
-    )?;
-    let mut indexes = local_indexes.clone();
-    let mut name = format!("__axiom_fs_read_operand_{local}");
+    // Children may have allocated slots; allocate this node after them.
+    let local = if value.is_some() { indexes.len() } else { local };
+    // This is an IR lookup key, deliberately not a source identifier.
+    let mut name = format!("$fs/eager/{local}");
     while indexes.contains_key(&name) {
         name.push('_');
     }
-    indexes.insert(name.clone(), local);
-    *matched = Expr::VarRef { name, ty: matched.ty() };
-    // Use normal arithmetic/call lowering (including checks), not a new ABI.
-    let value = lower_i64_return_value_expr(
-        &rewritten, &indexes, local_conditions, helper_signatures, static_bindings,
-    )?;
-    stmts.push(CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign { local, value }));
-    Some(stmts)
+    indexes.insert(name, local);
+    locals.push(CraneliftI64Expr::Literal(0));
+    if let Some(value) = value {
+        stmts.push(CraneliftI64Stmt::Assign(axiomc_backend_cranelift::I64Assign { local, value }));
+    }
+    Some(CraneliftI64Expr::Local(local))
+}
+
+fn fs_eager_local_expr(
+    value: CraneliftI64Expr,
+    indexes: &HashMap<String, usize>,
+    ty: Type,
+) -> Option<Expr> {
+    let CraneliftI64Expr::Local(local) = value else {
+        return None;
+    };
+    let name = indexes.iter().find(|(_, index)| **index == local)?.0.clone();
+    Some(Expr::VarRef { name, ty })
 }
 
 fn lower_fs_match_into(
