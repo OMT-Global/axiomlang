@@ -7717,8 +7717,8 @@ fn stage1_project_distinguishes_stdin_bytes_and_scalars() {
         r#"import "std/io.ax"
 import "std/string.ax"
 let content: string = read_to_string()
-print scalar_count(content)
-match byte_at(content, 1) {
+print scalar_count(string_clone(content))
+match byte_at(string_clone(content), 1) {
     Some(value) {
         print "byte some"
         print value
