@@ -8015,11 +8015,36 @@ print describe_suffix("é", "é")
         "print \"[\" + trim(\"\u{200b}keep\u{200b}\") + \"]\"\n",
         "print \"[\" + trim_start(\"\u{2003}\u{200b}keep\u{00a0}\") + \"]\"\n",
     );
-    let source = [source, suffix_cases, trim_cases].concat();
+    let scalar_cases = concat!(
+        r#"
+fn describe_scalar(text: string, index: int): string {
+match scalar_at(text, index) {
+Some(value) {
+return "some[" + value + "]"
+}
+None {
+return "none"
+}
+}
+}
+"#,
+        "print scalar_count(\"\u{2708}\u{fe0f}Z\")\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 0)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 1)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 2)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 3)\n",
+        "print scalar_count(\"\u{00e9}\")\n",
+        "print describe_scalar(\"\u{00e9}\", 0)\n",
+        "print scalar_count(\"e\u{0301}\")\n",
+        "print describe_scalar(\"e\u{0301}\", 0)\n",
+        "print describe_scalar(\"e\u{0301}\", 1)\n",
+    );
+    let source = [source, suffix_cases, trim_cases, scalar_cases].concat();
     let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
         "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
         "[keep e\u{0301}  gap]\n[keep e\u{0301}  gap\u{00a0}\u{2003}]\n[]\n[]\n[\u{200b}keep\u{200b}]\n[\u{200b}keep\u{00a0}]\n",
+        "3\nsome[\u{2708}]\nsome[\u{fe0f}]\nsome[Z]\nnone\n1\nsome[\u{00e9}]\n2\nsome[e]\nsome[\u{0301}]\n",
     );
     fs::write(project.join("src/main.ax"), &source).expect("write source");
     fs::write(project.join("src/main_test.ax"), &source).expect("write test");
