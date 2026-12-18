@@ -8006,6 +8006,29 @@ print describe_suffix("right-é", "é")
 print describe_suffix("body-😀Z", "😀Z")
 print describe_suffix("é", "é")
 "#;
+    let prefix_cases = concat!(
+        r#"
+fn describe_prefix(text: string, prefix: string): string {
+    match strip_prefix(text, prefix) {
+        Some(value) {
+            return "some[" + value + "]"
+        }
+        None {
+            return "none"
+        }
+    }
+}
+"#,
+        "print describe_prefix(\"\u{00e9}-e\u{0301}🙂\", \"\u{00e9}\")\n",
+        "print describe_prefix(\"e\u{0301}-\u{00e9}🙂\", \"e\u{0301}\")\n",
+        "print describe_prefix(\"\u{00e9}-tail\", \"e\u{0301}\")\n",
+        "print describe_prefix(\"e\u{0301}-tail\", \"\u{00e9}\")\n",
+        "print describe_prefix(\"😀Z\u{00e9}終\", \"😀Z\")\n",
+        "print describe_prefix(\"\u{00e9}🙂\", \"\u{00e9}🙂\")\n",
+        "print describe_prefix(\"\u{00e9}🙂\", \"\u{00e9}🙂!\")\n",
+        "print describe_prefix(\"body-\u{00e9}🙂\", \"\u{00e9}🙂\")\n",
+        "print describe_prefix(\"\u{00e9}\u{00e9}終\", \"\u{00e9}\")\n",
+    );
     let trim_cases = concat!(
         "\n",
         "print \"[\" + trim(\"\u{2003}keep e\u{0301}  gap\u{00a0}\") + \"]\"\n",
@@ -8039,10 +8062,11 @@ return "none"
         "print describe_scalar(\"e\u{0301}\", 0)\n",
         "print describe_scalar(\"e\u{0301}\", 1)\n",
     );
-    let source = [source, suffix_cases, trim_cases, scalar_cases].concat();
+    let source = [source, suffix_cases, prefix_cases, trim_cases, scalar_cases].concat();
     let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
         "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
+        "some[-e\u{0301}🙂]\nsome[-\u{00e9}🙂]\nnone\nnone\nsome[\u{00e9}終]\nsome[]\nnone\nnone\nsome[\u{00e9}終]\n",
         "[keep e\u{0301}  gap]\n[keep e\u{0301}  gap\u{00a0}\u{2003}]\n[]\n[]\n[\u{200b}keep\u{200b}]\n[\u{200b}keep\u{00a0}]\n",
         "3\nsome[\u{2708}]\nsome[\u{fe0f}]\nsome[Z]\nnone\n1\nsome[\u{00e9}]\n2\nsome[e]\nsome[\u{0301}]\n",
     );
