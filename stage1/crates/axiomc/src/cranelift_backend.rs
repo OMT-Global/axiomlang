@@ -3086,22 +3086,11 @@ fn lower_i64_body(
     let mut static_bindings = static_bindings.clone();
     let static_bindings = &mut static_bindings;
     for (stmt_index, stmt) in body_stmts.iter().enumerate() {
-        if let Stmt::Let {
-            name,
-            ty: Type::String | Type::Str,
-            expr,
-            ..
-        } = stmt
-            && cranelift_unicode_scalars::i64_expr_is_io_read_to_string_call(expr, static_bindings)
-        {
-            let mut usage = cranelift_unicode_scalars::i64_scan_stdin_text_usage(name, &body_stmts[stmt_index + 1..]);
-            cranelift_unicode_scalars::i64_scan_stdin_text_usage_stmt(name, return_stmt, &mut usage, 0);
-            if usage.scalar_uses == 1 && usage.len_uses == 0 {
-                static_bindings.stdin_text_bindings.insert(name.clone());
-            } else if usage.scalar_uses > 0 {
-                return None;
-            }
-        }
+        cranelift_unicode_scalars::register_stdin_text_binding(
+            stmt,
+            &stmts[stmt_index + 1..],
+            static_bindings,
+        )?;
     }
     for param in params {
         if !is_i64_param_type(&param.ty, struct_defs, static_bindings) {
@@ -4932,21 +4921,11 @@ fn lower_i64_runtime_stmts(
     let mut scoped_static_bindings = static_bindings.clone();
     let static_bindings = &mut scoped_static_bindings;
     for (stmt_index, stmt) in stmts.iter().enumerate() {
-        if let Stmt::Let {
-            name,
-            ty: Type::String | Type::Str,
-            expr,
-            ..
-        } = stmt
-            && cranelift_unicode_scalars::i64_expr_is_io_read_to_string_call(expr, static_bindings)
-        {
-            let usage = cranelift_unicode_scalars::i64_scan_stdin_text_usage(name, &stmts[stmt_index + 1..]);
-            if usage.scalar_uses == 1 && usage.len_uses == 0 {
-                static_bindings.stdin_text_bindings.insert(name.clone());
-            } else if usage.scalar_uses > 0 {
-                return None;
-            }
-        }
+        cranelift_unicode_scalars::register_stdin_text_binding(
+            stmt,
+            &stmts[stmt_index + 1..],
+            static_bindings,
+        )?;
         if matches!(stmt, Stmt::Let { .. }) {
             if record_i64_known_string_let(stmt, static_bindings).unwrap_or(false) {
                 continue;
@@ -7748,7 +7727,9 @@ fn lower_i64_runtime_string_option_len_expr(
             max_bytes: I64_STDIN_BUFFER_BYTES,
         });
     }
-    if call_name == "string_scalar_at" {
+    if cranelift_unicode_scalars::scalar_operation(call_name, static_bindings)
+        == Some(cranelift_unicode_scalars::ScalarOperation::At)
+    {
         let [text, index] = args.as_slice() else {
             return None;
         };
