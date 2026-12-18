@@ -5,6 +5,11 @@ use axiomc::syntax::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+// #1760: the exponent-sign CLI checks live in this target, not a standalone
+// one, so PR-fast's Full Lib Suite, which runs this target by name, covers them.
+#[path = "syntax_migration_v1/arithmetic_exponent_signs.rs"]
+mod arithmetic_exponent_signs;
+
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../compiler-contracts/fixtures/syntax-migration-v1")
