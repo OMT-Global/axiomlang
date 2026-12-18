@@ -155,6 +155,13 @@ for field in ("passed", "failed", "skipped"):
         cases.append((f"{field}_{value!r}", valid_build, {**valid_test, field: value}, "test", f"{field} must be an exact integer"))
     cases.append((f"{field}_missing", valid_build, {k: v for k, v in valid_test.items() if k != field},
                   "test", f"{field} must be an exact integer"))
+single_case = {**valid_test, "cases": valid_test["cases"][:1], "passed": 1}
+cases.extend([
+    ("passed_one_exact_integer", valid_build, single_case, None, None),
+    ("passed_one_boolean", valid_build, {**single_case, "passed": True}, "test", "passed must be an exact integer"),
+    ("passed_one_float", valid_build, {**single_case, "passed": 1.0}, "test", "passed must be an exact integer"),
+    ("passed_two_float", valid_build, {**valid_test, "passed": 2.0}, "test", "passed must be an exact integer"),
+])
 failures = []
 with tempfile.TemporaryDirectory(prefix="direct-native-smoke-regression-") as folder:
     root = Path(folder).resolve()
