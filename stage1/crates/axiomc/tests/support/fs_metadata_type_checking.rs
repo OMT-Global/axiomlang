@@ -1,7 +1,7 @@
 //! Issue #1582: `fs_file_exists` / `fs_file_size`, the intrinsics behind
 //! `std/fs.ax`'s `file_exists` and `file_size`, must type-check wherever they
 //! are reached, not only from code under `fn main` that never lowers the
-//! wrapper bodies.
+//! wrapper bodies. Compiled as a module of the `cranelift_backend` test target.
 
 use std::fs;
 use std::path::{Path, PathBuf};
