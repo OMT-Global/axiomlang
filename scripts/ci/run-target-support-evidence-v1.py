@@ -508,7 +508,7 @@ def native_smoke_status(
             if not isinstance(report, dict):
                 raise TypeError
             reports[name] = report
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, RecursionError, TypeError):
             valid = False
     if valid:
         valid = (
@@ -553,6 +553,81 @@ def native_smoke_status(
         "status": "passed" if valid else "failed",
         "claim": CHECK_CLAIMS["native-smoke"],
     }
+
+
+def doctor_report_matches(stdout: str, expected_target: str, project: str) -> bool:
+    try:
+        payload = json.loads(stdout)
+    except (ValueError, RecursionError):
+        # Includes invalid JSON and integers beyond the interpreter's digit limit.
+        return False
+    return doctor_matches(payload, expected_target, project)
+
+
+def doctor_matches(payload: Any, expected_target: str, project: str) -> bool:
+    if not isinstance(payload, dict) or not (
+        payload.get("schema_version") == "axiom.stage1.v1"
+        and payload.get("command") == "doctor"
+        and payload.get("project") == project
+        and payload.get("ok") is True
+        and payload.get("target_triple") == expected_target
+    ):
+        return False
+    support = payload.get("target_support")
+    if not isinstance(support, dict) or not (
+        support.get("schema_version") == "axiom.target_support.v1"
+        and support.get("backend") == "cranelift"
+        and support.get("host_target") == expected_target
+        and support.get("host_supported") is True
+        and support.get("target_selection") == "exact-host-only"
+    ):
+        return False
+    rows = support.get("supported_targets")
+    if not isinstance(rows, list) or len(rows) != len(TARGETS):
+        return False
+    remaining = set(TARGETS)
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        name = row.get("target")
+        if not isinstance(name, str) or name not in remaining:
+            return False
+        remaining.remove(name)
+        fields = ("platform", "object_format", "abi", "linker", "libc", "runtime")
+        if not (
+            all(row.get(field) == TARGETS[name][field] for field in fields)
+            and row.get("profiles") == ["debug", "release"]
+            and row.get("provider_policy") == "capability-providers-qualified-separately"
+            and row.get("unsupported_features")
+            == ["cross-compilation", "direct-native-wasm", "windows-native"]
+            and row.get("status") == "supported-host-only"
+        ):
+            return False
+    return expected_target in TARGETS and not remaining
+
+
+def unsupported_target_check(negative: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    negative_ok = False
+    if negative.returncode != 0:
+        try:
+            payload = json.loads(negative.stdout)
+            negative_ok = (
+                isinstance(payload, dict)
+                and payload.get("ok") is False
+                and isinstance(payload.get("error"), dict)
+                and payload["error"].get("code") == "target.unsupported"
+                and payload.get("command") == "build"
+            )
+        except (ValueError, TypeError, RecursionError):
+            negative_ok = False
+    check = {
+        "id": "unsupported-target",
+        "status": "passed" if negative_ok else "failed",
+        "claim": CHECK_CLAIMS["unsupported-target"],
+    }
+    if not negative_ok:
+        report_failure("unsupported-target", negative)
+    return check
 
 
 def produce_evidence(
@@ -721,8 +796,9 @@ def produce_evidence(
     doctor_binary = build_root / "debug" / executable
     debug_metadata = binary_by_profile.get("debug")
     if doctor_binary.is_file() and debug_metadata is not None:
+        doctor_project = "stage1/examples/proof_cli"
         doctor = run_verified_compiler(
-            [str(doctor_binary), "doctor", "stage1/examples/proof_cli", "--json"],
+            [str(doctor_binary), "doctor", doctor_project, "--json"],
             doctor_binary,
             debug_metadata,
             expected_target,
@@ -730,34 +806,9 @@ def produce_evidence(
             root,
             environment,
         )
-        doctor_ok = False
-        if doctor.returncode == 0:
-            try:
-                payload = json.loads(doctor.stdout)
-                support = payload["target_support"]
-                row = next(
-                    item for item in support["supported_targets"] if item["target"] == expected_target
-                )
-                doctor_ok = (
-                    payload.get("ok") is True
-                    and payload.get("target_triple") == expected_target
-                    and support.get("host_target") == expected_target
-                    and support.get("host_supported") is True
-                    and support.get("target_selection") == "exact-host-only"
-                    and row.get("platform") == target["platform"]
-                    and row.get("object_format") == target["object_format"]
-                    and row.get("abi") == target["abi"]
-                    and row.get("linker") == target["linker"]
-                    and row.get("libc") == target["libc"]
-                    and row.get("runtime") == target["runtime"]
-                    and row.get("profiles") == ["debug", "release"]
-                    and row.get("provider_policy") == "capability-providers-qualified-separately"
-                    and row.get("unsupported_features")
-                    == ["cross-compilation", "direct-native-wasm", "windows-native"]
-                    and row.get("status") == "supported-host-only"
-                )
-            except (json.JSONDecodeError, KeyError, StopIteration, TypeError):
-                doctor_ok = False
+        doctor_ok = doctor.returncode == 0 and doctor_report_matches(
+            doctor.stdout, expected_target, doctor_project
+        )
         checks["doctor-report"] = {
             "id": "doctor-report",
             "status": "passed" if doctor_ok else "failed",
@@ -813,24 +864,7 @@ def produce_evidence(
             root,
             environment,
         )
-        negative_ok = False
-        if negative.returncode != 0:
-            try:
-                payload = json.loads(negative.stdout)
-                negative_ok = (
-                    payload.get("ok") is False
-                    and payload.get("error", {}).get("code") == "target.unsupported"
-                    and payload.get("command") == "build"
-                )
-            except (json.JSONDecodeError, TypeError):
-                negative_ok = False
-        checks["unsupported-target"] = {
-            "id": "unsupported-target",
-            "status": "passed" if negative_ok else "failed",
-            "claim": CHECK_CLAIMS["unsupported-target"],
-        }
-        if not negative_ok:
-            report_failure("unsupported-target", negative)
+        checks["unsupported-target"] = unsupported_target_check(negative)
     else:
         checks["unsupported-target"] = {
             "id": "unsupported-target",

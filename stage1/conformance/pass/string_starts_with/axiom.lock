@@ -1,0 +1,6 @@
+version = 1
+
+[[package]]
+name = "conformance-string-starts-with"
+version = "0.1.0"
+source = "path"
