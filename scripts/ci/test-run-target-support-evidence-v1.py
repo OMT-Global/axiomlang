@@ -299,6 +299,137 @@ class TargetSupportEvidenceTests(unittest.TestCase):
             all(call[0] not in {"cargo", "bash"} or call[:2] == ["cargo", "--version"] for call in calls)
         )
 
+    def test_native_smoke_decoder_failures_record_failure_without_running_artifact(self) -> None:
+        host = "x86_64-unknown-linux-gnu"
+        reports = {
+            "check": json.dumps({"ok": True, "command": "check"}),
+            "build": json.dumps({"ok": True, "command": "build", "backend": "cranelift",
+                                 "target": host, "generated_rust": None, "binary": "unused"}),
+        }
+        loads = json.loads
+        for command in ("check", "build"):
+            for exception in (ValueError, RecursionError, TypeError):
+                with self.subTest(command=command, exception=exception.__name__):
+                    def decode(raw):
+                        if raw == reports[command]:
+                            raise exception("deterministic decoder failure")
+                        return loads(raw)
+
+                    def compiler(argv, *_args):
+                        return subprocess.CompletedProcess(argv, 0, reports[argv[1]], "")
+
+                    with contextlib.ExitStack() as stack:
+                        invoked = stack.enter_context(mock.patch.object(runner, "run_verified_compiler", side_effect=compiler))
+                        stack.enter_context(mock.patch.object(runner.json, "loads", side_effect=decode))
+                        failures = stack.enter_context(mock.patch.object(runner, "report_failure"))
+                        resolve = stack.enter_context(mock.patch.object(runner, "anchored_project_artifact"))
+                        inspect = stack.enter_context(mock.patch.object(runner, "binary_architecture"))
+                        execute = stack.enter_context(mock.patch.object(runner, "run_command"))
+                        result = runner.native_smoke_status(
+                            Path("unused-compiler"), {}, host, runner.TARGETS[host], Path("unused-root"), {},
+                        )
+                    self.assertEqual(result, {"id": "native-smoke", "status": "failed",
+                                              "claim": runner.CHECK_CLAIMS["native-smoke"]})
+                    self.assertEqual([call.args[0][1] for call in invoked.call_args_list], ["check", "build"])
+                    self.assertEqual([call.args[0] for call in failures.call_args_list],
+                                     ["native-smoke-check", "native-smoke-build"])
+                    resolve.assert_not_called()
+                    inspect.assert_not_called()
+                    execute.assert_not_called()
+
+    def test_unsupported_target_payload_shapes_record_failed_check(self) -> None:
+        valid = {"ok": False, "command": "build", "error": {"code": "target.unsupported"}}
+        cases = [("valid", 1, json.dumps(valid), True), ("other_nonzero", 7, json.dumps(valid), True),
+                 ("zero_exit", 0, json.dumps(valid), False), ("malformed", 1, "{", False),
+                 ("large_integer", 1, '{"value":' + "1" * 4301 + "}", False),
+                 ("deep_array", 1, "[" * 2000 + "]" * 2000, False)]
+        for value in (None, [], True, "oops"):
+            cases.append((f"top_{value!r}", 1, json.dumps(value), False))
+        for value in (None, [], "oops"):
+            cases.append((f"error_{value!r}", 1, json.dumps({**valid, "error": value}), False))
+        for field, value in (("ok", 0), ("ok", True), ("command", "check"), ("error", {}),
+                             ("error", {"code": "wrong"}), ("error", {"code": True})):
+            cases.append((f"wrong_{field}_{value!r}", 1, json.dumps({**valid, field: value}), False))
+        for field in valid:
+            cases.append((f"missing_{field}", 1, json.dumps({k: v for k, v in valid.items() if k != field}), False))
+        for name, status, raw, expected in cases:
+            with self.subTest(case=name):
+                negative = subprocess.CompletedProcess([], status, raw, "")
+                with mock.patch.object(runner, "report_failure") as failures:
+                    check = runner.unsupported_target_check(negative)
+                self.assertEqual(check["id"], "unsupported-target")
+                self.assertEqual(check["claim"], runner.CHECK_CLAIMS["unsupported-target"])
+                self.assertEqual(check["status"], "passed" if expected else "failed")
+                self.assertEqual(failures.call_count, 0 if expected else 1)
+                if not expected:
+                    failures.assert_called_once_with("unsupported-target", negative)
+
+    def test_invalid_doctor_json_fails_without_aborting_evidence(self) -> None:
+        project = "stage1/examples/proof_cli"
+        for label, raw in (
+            ("broken", "{"),
+            ("large integer", '{"project":' + "1" * 4301 + "}"),
+            ("deep array", "[" * 2000 + "]" * 2000),
+        ):
+            with self.subTest(label=label):
+                self.assertFalse(runner.doctor_report_matches(raw, "x86_64-unknown-linux-gnu", project))
+
+    def test_doctor_binds_request_and_complete_target_catalog(self) -> None:
+        project = "stage1/examples/proof_cli"
+        rows = [
+            {
+                **{k: spec[k] for k in ("platform", "object_format", "abi", "linker", "libc", "runtime")},
+                "target": name,
+                "profiles": ["debug", "release"],
+                "provider_policy": "capability-providers-qualified-separately",
+                "unsupported_features": ["cross-compilation", "direct-native-wasm", "windows-native"],
+                "status": "supported-host-only",
+            }
+            for name, spec in runner.TARGETS.items()
+        ]
+        for host in runner.TARGETS:
+            support = {
+                "schema_version": "axiom.target_support.v1",
+                "backend": "cranelift",
+                "host_target": host,
+                "host_supported": True,
+                "target_selection": "exact-host-only",
+                "supported_targets": rows,
+            }
+            report = {
+                "schema_version": "axiom.stage1.v1",
+                "command": "doctor",
+                "project": project,
+                "ok": True,
+                "target_triple": host,
+                "target_support": support,
+            }
+            self.assertTrue(runner.doctor_report_matches(json.dumps(report), host, project))
+            with self.subTest(host=host, case="reversed_catalog"):
+                reversed_report = {
+                    **report,
+                    "target_support": {**support, "supported_targets": list(reversed(rows))},
+                }
+                self.assertTrue(runner.doctor_report_matches(json.dumps(reversed_report), host, project))
+            with self.subTest(host=host, case="numeric_ok"):
+                self.assertFalse(runner.doctor_report_matches(json.dumps({**report, "ok": 1}), host, project))
+            with self.subTest(host=host, case="numeric_host_supported"):
+                numeric_support = {**report, "target_support": {**support, "host_supported": 1}}
+                self.assertFalse(runner.doctor_report_matches(json.dumps(numeric_support), host, project))
+            for key in ("schema_version", "command", "project", "target_triple", "target_support"):
+                self.assertFalse(runner.doctor_matches({**report, key: "wrong"}, host, project))
+            for key in ("schema_version", "backend", "host_target", "target_selection"):
+                bad = {**report, "target_support": {**support, key: "wrong"}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+            for broken in (None, rows[:1], rows * 2, [rows[0], rows[0]], [rows[0], {"target": []}]):
+                bad = {**report, "target_support": {**support, "supported_targets": broken}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+            for index in range(len(rows)):
+                altered = copy.deepcopy(rows)
+                altered[index]["abi"] = "wrong"
+                bad = {**report, "target_support": {**support, "supported_targets": altered}}
+                self.assertFalse(runner.doctor_matches(bad, host, project))
+
     def test_missing_check_is_rejected(self) -> None:
         evidence = passing_evidence()
         evidence["checks"].pop()

@@ -6654,6 +6654,86 @@ fn stage1_project_imports_synthetic_stdlib_env_module() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_env_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("env-scalars-app");
+    create_project(&project, Some("env-scalars-app")).expect("create project");
+    fs::write(
+        project.join("axiom.toml"),
+        render_manifest_with_capabilities(
+            "env-scalars-app", false, false, false, true, false, false,
+        ),
+    )
+    .expect("write manifest");
+    let manifest = load_manifest(&project).expect("load manifest");
+    fs::write(
+        project.join("axiom.lock"),
+        render_lockfile_for_project(&project, &manifest).expect("lockfile"),
+    )
+    .expect("write lockfile");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/env.ax"
+import "std/string.ax"
+match get_env("__AXIOM_TEST_ENV_SCALARS__") {
+    Some(value) {
+        print "some"
+        print scalar_count(string_clone(value))
+        match byte_at(string_clone(value), 1) {
+            Some(byte) {
+                print "byte[some]"
+                print byte
+            }
+            None {
+                print "byte[none]"
+            }
+        }
+        match scalar_at(value, 1) {
+            Some(scalar) {
+                print "scalar[" + scalar + "]"
+            }
+            None {
+                print "scalar[none]"
+            }
+        }
+    }
+    None {
+        print "missing"
+    }
+}
+"#,
+    )
+    .expect("write source");
+    let built = build_project(&project).expect("build env scalar project");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    for (value, expected) in [
+        (None, "missing\n"),
+        (Some(""), "some\n0\nbyte[none]\nscalar[none]\n"),
+        (Some("AZ"), "some\n2\nbyte[some]\n90\nscalar[Z]\n"),
+        (Some("é🙂Z"), "some\n3\nbyte[some]\n169\nscalar[🙂]\n"),
+        (
+            Some("e\u{0301}Z"),
+            "some\n3\nbyte[some]\n204\nscalar[\u{0301}]\n",
+        ),
+    ] {
+        let mut command = compiled_binary_command(&built.binary);
+        command.env_remove("__AXIOM_TEST_ENV_SCALARS__");
+        if let Some(value) = value {
+            command.env("__AXIOM_TEST_ENV_SCALARS__", value);
+        }
+        let output = command.output().expect("run env scalar binary");
+        assert!(output.status.success(), "case {value:?}: {:?}", output.stderr);
+        assert_eq!(output.stdout, expected.as_bytes(), "case {value:?}");
+        assert!(output.stderr.is_empty(), "case {value:?}: {:?}", output.stderr);
+    }
+}
+
+#[test]
 fn stage1_project_rejects_stdlib_env_without_env_capability() {
     let dir = tempdir().expect("tempdir");
     let project = dir.path().join("stdlib-env-denied");
@@ -7707,6 +7787,73 @@ fn stage1_project_reads_stdin_to_string_from_stdlib_io_module() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_stdin_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("stdlib-stdin-bytes-scalars-app");
+    create_project(&project, Some("stdlib-stdin-bytes-scalars-app")).expect("create project");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/io.ax"
+import "std/string.ax"
+let content: string = read_to_string()
+print scalar_count(string_clone(content))
+match byte_at(string_clone(content), 1) {
+    Some(value) {
+        print "byte some"
+        print value
+    }
+    None {
+        print "byte none"
+    }
+}
+match scalar_at(content, 1) {
+    Some(value) {
+        print "scalar some[" + value + "]"
+    }
+    None {
+        print "scalar none"
+    }
+}
+"#,
+    )
+    .expect("write source");
+
+    let built = build_project(&project).expect("build project once");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    let cases = [
+        ("empty", "", "0\nbyte none\nscalar none\n"),
+        ("ascii", "AZ", "2\nbyte some\n90\nscalar some[Z]\n"),
+        ("multibyte", "é🙂Z", "3\nbyte some\n169\nscalar some[🙂]\n"),
+        (
+            "decomposed",
+            "e\u{0301}Z",
+            "3\nbyte some\n204\nscalar some[\u{0301}]\n",
+        ),
+    ];
+    for (label, input, expected) in cases {
+        let mut child = compiled_binary_command(&built.binary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn compiled binary");
+        {
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(input.as_bytes()).expect("write stdin");
+        } // Close stdin before waiting, including for empty input.
+        let output = child.wait_with_output().expect("wait for binary");
+        assert!(output.status.success(), "{label}: {:?}", output.status);
+        assert_eq!(output.stdout, expected.as_bytes(), "{label}: stdout");
+        assert!(output.stderr.is_empty(), "{label}: {:?}", output.stderr);
+    }
+}
+
+#[test]
 fn stage1_project_imports_synthetic_stdlib_json_module() {
     // `std/json.ax` stays ungated in stage1: parsing and serialising scalar
     // JSON values does not cross a host capability boundary.
@@ -7988,22 +8135,130 @@ fn stage1_project_imports_synthetic_stdlib_string_module() {
     )
     .expect("write lockfile");
     let source = "import \"std/string.ax\"\nprint from_int(42)\nprint clone_text(\"agent\")\nprint contains(\"compiler\", \"pile\")\nprint starts_with(\"compiler\", \"com\")\nmatch strip_prefix(\"compiler\", \"com\") {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch strip_suffix(\"compiler\", \"ler\") {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nprint trim(\"  spaced  \")\nprint trim_start(\"  left\")\nmatch line_at(\"first\\nsecond\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch byte_at(\"AZ\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint 0\n}\n}\nprint scalar_count(\"aé🙂\")\nmatch scalar_at(\"aé🙂\", 0) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 2) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", 3) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\nmatch scalar_at(\"aé🙂\", -1) {\nSome(value) {\nprint value\n}\nNone {\nprint \"none\"\n}\n}\n";
-    fs::write(project.join("src/main.ax"), source).expect("write source");
-    fs::write(project.join("src/main_test.ax"), source).expect("write test");
-    fs::write(
-        project.join("src/main_test.stdout"),
+    let suffix_cases = r#"
+fn describe_suffix(text: string, suffix: string): string {
+match strip_suffix(text, suffix) {
+Some(value) {
+return "some[" + value + "]"
+}
+None {
+return "none"
+}
+}
+}
+print describe_suffix("left-é", "é")
+print describe_suffix("right-é", "é")
+print describe_suffix("left-é", "é")
+print describe_suffix("right-é", "é")
+print describe_suffix("body-😀Z", "😀Z")
+print describe_suffix("é", "é")
+"#;
+    let prefix_cases = concat!(
+        r#"
+fn describe_prefix(text: string, prefix: string): string {
+    match strip_prefix(text, prefix) {
+        Some(value) {
+            return "some[" + value + "]"
+        }
+        None {
+            return "none"
+        }
+    }
+}
+"#,
+        "print describe_prefix(\"\u{00e9}-e\u{0301}🙂\", \"\u{00e9}\")\n",
+        "print describe_prefix(\"e\u{0301}-\u{00e9}🙂\", \"e\u{0301}\")\n",
+        "print describe_prefix(\"\u{00e9}-tail\", \"e\u{0301}\")\n",
+        "print describe_prefix(\"e\u{0301}-tail\", \"\u{00e9}\")\n",
+        "print describe_prefix(\"😀Z\u{00e9}終\", \"😀Z\")\n",
+        "print describe_prefix(\"\u{00e9}🙂\", \"\u{00e9}🙂\")\n",
+        "print describe_prefix(\"\u{00e9}🙂\", \"\u{00e9}🙂!\")\n",
+        "print describe_prefix(\"body-\u{00e9}🙂\", \"\u{00e9}🙂\")\n",
+        "print describe_prefix(\"\u{00e9}\u{00e9}終\", \"\u{00e9}\")\n",
+    );
+    let trim_cases = concat!(
+        "\n",
+        "print \"[\" + trim(\"\u{2003}keep e\u{0301}  gap\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{00a0}keep e\u{0301}  gap\u{00a0}\u{2003}\") + \"]\"\n",
+        "print \"[\" + trim(\"\u{2003}\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{00a0}\") + \"]\"\n",
+        "print \"[\" + trim(\"\u{200b}keep\u{200b}\") + \"]\"\n",
+        "print \"[\" + trim_start(\"\u{2003}\u{200b}keep\u{00a0}\") + \"]\"\n",
+    );
+    let scalar_cases = concat!(
+        r#"
+fn describe_scalar(text: string, index: int): string {
+match scalar_at(text, index) {
+Some(value) {
+return "some[" + value + "]"
+}
+None {
+return "none"
+}
+}
+}
+"#,
+        "print scalar_count(\"\u{2708}\u{fe0f}Z\")\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 0)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 1)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 2)\n",
+        "print describe_scalar(\"\u{2708}\u{fe0f}Z\", 3)\n",
+        "print scalar_count(\"\u{00e9}\")\n",
+        "print describe_scalar(\"\u{00e9}\", 0)\n",
+        "print scalar_count(\"e\u{0301}\")\n",
+        "print describe_scalar(\"e\u{0301}\", 0)\n",
+        "print describe_scalar(\"e\u{0301}\", 1)\n",
+    );
+    let byte_cases = r#"
+fn describe_byte(text: string, index: int): int {
+    match byte_at(text, index) {
+        Some(value) {
+            return value
+        }
+        None {
+            return -1
+        }
+    }
+}
+print scalar_count("é🙂Z")
+print describe_scalar("é🙂Z", 1)
+print describe_byte("é🙂Z", -1)
+print describe_byte("é🙂Z", 0)
+print describe_byte("é🙂Z", 1)
+print describe_byte("é🙂Z", 2)
+print describe_byte("é🙂Z", 3)
+print describe_byte("é🙂Z", 4)
+print describe_byte("é🙂Z", 5)
+print describe_byte("é🙂Z", 6)
+print describe_byte("é🙂Z", 7)
+print describe_byte("", 0)
+"#;
+    let source = [
+        source,
+        suffix_cases,
+        prefix_cases,
+        trim_cases,
+        scalar_cases,
+        byte_cases,
+    ]
+    .concat();
+    let expected = concat!(
         "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n",
-    )
-    .expect("write golden");
+        "some[left-]\nsome[right-]\nnone\nnone\nsome[body-]\nsome[]\n",
+        "some[-e\u{0301}🙂]\nsome[-\u{00e9}🙂]\nnone\nnone\nsome[\u{00e9}終]\nsome[]\nnone\nnone\nsome[\u{00e9}終]\n",
+        "[keep e\u{0301}  gap]\n[keep e\u{0301}  gap\u{00a0}\u{2003}]\n[]\n[]\n[\u{200b}keep\u{200b}]\n[\u{200b}keep\u{00a0}]\n",
+        "3\nsome[\u{2708}]\nsome[\u{fe0f}]\nsome[Z]\nnone\n1\nsome[\u{00e9}]\n2\nsome[e]\nsome[\u{0301}]\n",
+        "3\nsome[🙂]\n-1\n195\n169\n240\n159\n153\n130\n90\n-1\n-1\n",
+    );
+    fs::write(project.join("src/main.ax"), &source).expect("write source");
+    fs::write(project.join("src/main_test.ax"), &source).expect("write test");
+    fs::write(project.join("src/main_test.stdout"), expected).expect("write golden");
 
     let built = build_project(&project).expect("build project");
     let output = compiled_binary_command(&built.binary)
         .output()
         .expect("run compiled binary");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "42\nagent\ntrue\ntrue\npiler\ncompi\nspaced\nleft\nsecond\n90\n3\na\né\n🙂\nnone\nnone\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 
     let tests = run_project_tests(&project).expect("run tests");
     assert_eq!(tests.passed, 1);
@@ -10881,7 +11136,7 @@ fn checked_in_proof_workload_examples_build_run_and_test() {
 fn conformance_corpus_reports_stable_results() {
     let output = run_project_tests_with_options(&conformance_fixture(), &TestOptions::default())
         .expect("run stage1 conformance corpus");
-    assert_eq!(output.cases.len(), 159);
+    assert_eq!(output.cases.len(), 162);
     let failures: Vec<_> = output
         .cases
         .iter()
@@ -10889,7 +11144,7 @@ fn conformance_corpus_reports_stable_results() {
         .map(|case| format!("{}: {:?}", case.name, case.error))
         .collect();
     assert_eq!(output.failed, 0, "conformance failures: {failures:#?}");
-    assert_eq!(output.passed, 159);
+    assert_eq!(output.passed, 162);
     assert_eq!(
         output
             .cases
@@ -10904,7 +11159,7 @@ fn conformance_corpus_reports_stable_results() {
             .iter()
             .filter(|case| case.expected_stdout.is_some())
             .count(),
-        41
+        44
     );
     assert_eq!(
         output
