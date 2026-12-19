@@ -198,4 +198,145 @@ assert code != 0 and any("checked capability ledger is stale" in error for error
 print("cache classification sunset: present static_spike pass; absent stale-cache, unknown, missing-required, phantom, and promotion fail closed")
 PY
 
+# The language-snapshot prose command count must match the DERIVED ledger count,
+# not a hardcoded total; wrapped lines and unrelated numbers are tolerated, and
+# an unchanged marker must not mask a stale prose count.
+python3 - "$checker" "$snapshot" "$tmpdir" <<'PY'
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("capability_ledger_commands", sys.argv[1])
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+ledger = json.loads(Path(sys.argv[2]).read_text())
+root = Path(sys.argv[3])
+marker = checker.expected_doc_marker(ledger)
+commands = ledger["summary"]["commands"]
+modules = ledger["summary"]["stdlibModules"]
+functions = ledger["summary"]["stdlibFunctions"]
+for text, valid in [
+    (f"Its compiler-derived counts cover\n{commands} commands, {modules} stdlib modules with {functions} exported functions.", True),
+    (f"Its compiler-derived counts cover\n{commands - 1} commands, {modules} stdlib modules with {functions} exported functions.", False),
+    (f"counts cover\n{commands - 1}\ncommands and {modules} stdlib modules.", False),
+    (f"counts cover\n{commands}\ncommands and {modules} stdlib modules.", True),
+    # Exercise the comma-separated inventory without the "counts cover" prefix.
+    (f"{commands} commands, {modules} stdlib modules.", True),
+    (f"{commands - 1} commands, {modules} stdlib modules.", False),
+    (f"{commands + 1} commands,\n{modules} synthetic standard-library modules.", False),
+    (f"{commands} commands; {functions} exported functions; 9 manifest capabilities; see issues/1253.", True),
+    (f"The marker stays current while prose drifts: counts cover {commands + 1} commands.", False),
+]:
+    (root / "command-inventory.md").write_text(marker + "\n" + text)
+    errors = checker.validate_docs(root, ["command-inventory.md"], ledger)
+    if valid and errors:
+        raise AssertionError((text, errors))
+    if not valid and not any("stale commands prose count" in error for error in errors):
+        raise AssertionError((text, errors))
+PY
+
+# Mutate the inventory, never an unrelated instruction with the same count.
+stale_command_claim() {
+  python3 - "$1" "$snapshot" "$2" <<'PYRUN'
+import json
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+commands = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["summary"]["commands"]
+text = path.read_text(encoding="utf-8")
+claim = rf"\bcounts\s+cover\s+{commands}\s+commands\b"
+gap = "\n" if sys.argv[3] == "wrapped" else " "
+replacement = f"counts cover{gap}{commands - 1}{gap}commands"
+text, hits = re.subn(claim, lambda _: replacement, text, flags=re.IGNORECASE)
+if hits != 1:
+    sys.exit(f"README fixture: expected one inventory claim for {commands} commands, found {hits}")
+path.write_text(text, encoding="utf-8")
+PYRUN
+}
+
+# CLI-level reproduction: README prose 32 -> 31 alone must fail --check-docs.
+cp README.md "$tmpdir/stale-commands-doc.md"
+stale_command_claim "$tmpdir/stale-commands-doc.md" plain
+if python3 "$checker" --check-docs --docs "$tmpdir/stale-commands-doc.md" --json >"$tmpdir/stale-commands-report.json"; then
+  echo "expected stale command-count prose to fail" >&2
+  exit 1
+fi
+grep -Fq "stale commands prose count" "$tmpdir/stale-commands-report.json"
+
+# Positive control: the unmutated README copy passes; without --check-docs the
+# docs gate stays out of scope entirely.
+cp README.md "$tmpdir/current-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/current-doc.md" --json >"$tmpdir/current-doc-report.json"
+python3 "$checker" --json >"$tmpdir/no-docs-report.json"
+python3 - "$tmpdir/current-doc-report.json" "$tmpdir/no-docs-report.json" <<'PY'
+import json
+import sys
+
+current = json.load(open(sys.argv[1], encoding="utf-8"))
+if current["ok"] is not True or current["docsChecked"] is not True:
+    raise AssertionError(current)
+no_docs = json.load(open(sys.argv[2], encoding="utf-8"))
+if no_docs["ok"] is not True or no_docs["docsChecked"] is not False:
+    raise AssertionError(no_docs)
+PY
+
+# Command-count scoping: only inventory prose is an inventory claim. Actual
+# README copies exercise the false positive and the stale-plus-unrelated combo.
+cp README.md "$tmpdir/usage-note-doc.md"
+printf '\n## Usage note\n\nRun 2 commands to check the example.\n' >>"$tmpdir/usage-note-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/usage-note-doc.md" --json >"$tmpdir/usage-note-report.json"
+python3 - "$tmpdir/usage-note-report.json" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+if report["ok"] is not True:
+    raise AssertionError(report)
+PY
+
+cp README.md "$tmpdir/unrelated-run-doc.md"
+printf '\n## Usage note\n\nRun 32 commands to check the example.\n' >>"$tmpdir/unrelated-run-doc.md"
+python3 "$checker" --check-docs --docs "$tmpdir/unrelated-run-doc.md" --json >"$tmpdir/unrelated-run-report.json"
+python3 - "$tmpdir/unrelated-run-report.json" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+if report["ok"] is not True:
+    raise AssertionError(report)
+PY
+
+# A stale inventory count plus an unrelated "Run 32 commands" section must still
+# fail on the inventory claim, and only on it.
+cp README.md "$tmpdir/stale-plus-unrelated-doc.md"
+stale_command_claim "$tmpdir/stale-plus-unrelated-doc.md" plain
+printf '\n## Usage note\n\nRun 32 commands to check the example.\n' >>"$tmpdir/stale-plus-unrelated-doc.md"
+if python3 "$checker" --check-docs --docs "$tmpdir/stale-plus-unrelated-doc.md" --json >"$tmpdir/stale-plus-unrelated-report.json"; then
+  echo "expected stale inventory plus unrelated section to fail" >&2
+  exit 1
+fi
+python3 - "$tmpdir/stale-plus-unrelated-report.json" "$snapshot" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+ledger = json.loads(open(sys.argv[2], encoding="utf-8").read())
+commands = ledger["summary"]["commands"]
+expected = f"stale commands prose count {commands - 1}; expected {commands}"
+if report["ok"] is not False or len(report["errors"]) != 1 or expected not in report["errors"][0]:
+    raise AssertionError(report)
+PY
+
+# Wrapped stale inventory count on an actual README copy must still fail.
+cp README.md "$tmpdir/wrapped-stale-doc.md"
+stale_command_claim "$tmpdir/wrapped-stale-doc.md" wrapped
+if python3 "$checker" --check-docs --docs "$tmpdir/wrapped-stale-doc.md" --json >"$tmpdir/wrapped-stale-report.json"; then
+  echo "expected wrapped stale inventory count to fail" >&2
+  exit 1
+fi
+grep -Fq "stale commands prose count" "$tmpdir/wrapped-stale-report.json"
+
 echo "capability ledger regression cases passed"
