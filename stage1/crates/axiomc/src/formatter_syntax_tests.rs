@@ -43,10 +43,10 @@ fn syntax_aware_layout_is_canonical_and_idempotent() {
 
 #[test]
 fn literals_comments_and_doc_text_are_lexically_opaque() {
-    let source = "///  Keep {  spaces } and \\t docs\nfn main(){\nprint \"a  { # // }  b\"   #  keep   comment {\nprint '}'\n}\n";
+    let source = "///  Keep {  spaces } and \\t docs\nfn main(){\nprint \"a  { # // }  b\"   //  keep   comment {\nprint '}'\n}\n";
     let formatted = format_axiom_source(source);
     assert!(formatted.contains("///  Keep {  spaces } and \\t docs"));
-    assert!(formatted.contains("\"a  { # // }  b\" #  keep   comment {"));
+    assert!(formatted.contains("\"a  { # // }  b\" //  keep   comment {"));
     assert!(formatted.contains("print '}'"));
 }
 
@@ -60,8 +60,8 @@ fn macro_token_tree_content_is_preserved_verbatim() {
 
 #[test]
 fn contiguous_imports_sort_with_associated_comments() {
-    let source = "# z docs\nimport \"z.ax\"\n# a docs\nimport \"a.ax\"\n\nimport \"d.ax\"\nimport \"c.ax\"\n\nprint 1\n";
-    assert_eq!(format_axiom_source(source), "# a docs\nimport \"a.ax\"\n# z docs\nimport \"z.ax\"\n\nimport \"c.ax\"\nimport \"d.ax\"\n\nprint 1\n");
+    let source = "// z docs\nimport \"z.ax\"\n// a docs\nimport \"a.ax\"\n\nimport \"d.ax\"\nimport \"c.ax\"\n\nprint 1\n";
+    assert_eq!(format_axiom_source(source), "// a docs\nimport \"a.ax\"\n// z docs\nimport \"z.ax\"\n\nimport \"c.ax\"\nimport \"d.ax\"\n\nprint 1\n");
 }
 
 #[test]
