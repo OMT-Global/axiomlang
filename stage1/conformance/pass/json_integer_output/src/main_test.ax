@@ -1,0 +1,17 @@
+import "std/json.ax"
+
+print stringify_int(0)
+print stringify_int(0 - 42)
+print stringify_int(42)
+print stringify_int(9223372036854775807)
+print stringify_int(0 - 9223372036854775807 - 1)
+print stringify_int(9007199254740993)
+print stringify_int(0 - 9007199254740993)
+
+print stringify_int(1)
+print stringify_int(0 - 1)
+print stringify_int(9007199254740992)
+print stringify_int(0 - 9007199254740992)
+let integer_text: string = stringify_int(9007199254740993)
+print "[" + integer_text + "]"
+print field_int("min", 0 - 9223372036854775807 - 1)

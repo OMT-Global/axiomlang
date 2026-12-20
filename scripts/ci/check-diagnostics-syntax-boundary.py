@@ -21,6 +21,11 @@ REQUIRED_PARSE_CODES = {
     "parse.unsupported_syntax",
 }
 REQUIRED_ENVELOPE_FIELDS = {"kind", "message", "path", "line", "column", "end_line", "end_column", "related"}
+SUPPORTED_ASSERTIONS = {
+    "ok_true", "ok_false", "command_check", "statement_count_present",
+    "kind_parse", "kind_type", "kind_ownership", "kind_capability",
+    "start_span_present", "end_span_present", "stable_code_present",
+}
 FORBIDDEN_RUST_TERMS = ("rust enum", "rust module", "serde layout", "syntax.rs")
 
 
@@ -97,6 +102,8 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
     require(path.exists(), f"{name} fixture does not exist: {path}")
     payload = load_json(path)
     assertions = set(fixture["assertions"])
+    unsupported = sorted(assertions - SUPPORTED_ASSERTIONS)
+    require(not unsupported, f"{name} unsupported assertion(s): {', '.join(unsupported)}")
 
     if "ok_true" in assertions:
         require(payload.get("ok") is True, f"{name} must be ok=true")
@@ -105,7 +112,11 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
     if "command_check" in assertions:
         require(payload.get("command") == "check", f"{name} must be a check payload")
     if "statement_count_present" in assertions:
-        require(isinstance(payload.get("statement_count"), int), f"{name} must include statement_count")
+        statement_count = payload.get("statement_count")
+        require(
+            type(statement_count) is int and statement_count >= 0,
+            f"{name} must include statement_count as a nonnegative exact integer",
+        )
 
     error = payload.get("error")
     if any(assertion.startswith("kind_") or assertion.endswith("_span_present") or assertion == "stable_code_present" for assertion in assertions):
@@ -122,9 +133,20 @@ def assert_check_fixture(name: str, fixture: dict[str, Any]) -> None:
     if "start_span_present" in assertions:
         for key in ["path", "line", "column"]:
             require(key in error, f"{name} diagnostic must include {key}")
+        require(isinstance(error["path"], str) and bool(error["path"]),
+                f"{name} diagnostic path must be a nonempty string")
+        for key in ["line", "column"]:
+            require(type(error[key]) is int and error[key] >= 1,
+                    f"{name} diagnostic {key} must be a one-based exact integer")
     if "end_span_present" in assertions:
         for key in ["end_line", "end_column"]:
             require(key in error, f"{name} diagnostic must include {key}")
+            require(type(error[key]) is int and error[key] >= 1,
+                    f"{name} diagnostic {key} must be a one-based exact integer")
+    if {"start_span_present", "end_span_present"} <= assertions:
+        start = (error["line"], error["column"])
+        end = (error["end_line"], error["end_column"])
+        require(end >= start, f"{name} diagnostic end span must not precede start span")
     if "stable_code_present" in assertions:
         require(isinstance(error.get("code"), str) and error["code"], f"{name} diagnostic must include stable code")
 
