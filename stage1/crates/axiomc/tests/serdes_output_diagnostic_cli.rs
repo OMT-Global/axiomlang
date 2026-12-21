@@ -272,3 +272,45 @@ fn called_helper_reports_distinct_caller_and_body_paths() {
                 && r["line"] == caller_gap + 2));
     }
 }
+
+fn original_arms_source(assertion: bool, error_print: bool, shift: usize) -> String {
+    let original = include_str!("../../../examples/stdlib_serdes/src/main.ax");
+    let body = original.lines().take(16).enumerate().filter_map(|(i, line)| {
+        if i == 11 && !error_print { None } else if i == 8 && !assertion { Some("            return 0") } else { Some(line) }
+    }).collect::<Vec<_>>().join("\n");
+    format!("{}{body}\n\nprint roundtrip_object()\n", "\n".repeat(shift))
+}
+#[test]
+fn original_called_result_arms_report_match_and_related_caller_not_arm_effects() {
+    for assertion in [false, true] { for error_print in [false, true] { for shift in [0, 5] {
+        let source = original_arms_source(assertion, error_print, shift);
+        let caller = source.lines().position(|l| l == "print roundtrip_object()").unwrap() + 1;
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false); check(dir.path());
+        let out = build(dir.path()); assert_eq!(out.status.code(), Some(1)); assert!(out.stderr.is_empty());
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); let e = &j["error"];
+        assert_eq!(e["code"], "backend.runtime_lowering_required"); assert_eq!(e["path"], dir.path().join("src/main.ax").display().to_string());
+        assert_eq!(e["line"], 7 + shift); assert_eq!(e["column"], 1); assert_eq!(e["repair"]["action"], "edit_source");
+        assert!(e["message"].as_str().unwrap().contains("serialization/result match"));
+        assert!(e["related"].as_array().unwrap().iter().any(|r| r["path"] == e["path"] && r["line"] == caller && r["column"] == 1));
+        assert!(j["binary"].is_null()); assert!(j["generated_rust"].is_null());
+    }}}
+}
+#[test]
+fn original_arms_in_separate_helper_preserve_independent_body_and_caller_shifts() {
+    for (body_shift, caller_shift) in [(0, 0), (5, 0), (0, 9)] {
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &format!("import \"helper.ax\"\n{}print roundtrip_object()\n", "\n".repeat(caller_shift)), false);
+        let source = original_arms_source(true, true, body_shift).replace("fn roundtrip_object", "pub fn roundtrip_object").replace("\nprint roundtrip_object()\n", "\n");
+        fs::write(dir.path().join("src/helper.ax"), source).unwrap(); check(dir.path()); let out = build(dir.path()); assert_eq!(out.status.code(), Some(1));
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); let e = &j["error"];
+        assert_eq!(e["code"], "backend.runtime_lowering_required"); assert_eq!(e["path"], dir.path().join("src/helper.ax").display().to_string());
+        assert_eq!(e["line"], 7 + body_shift); assert_eq!(e["column"], 1);
+        assert!(e["related"].as_array().unwrap().iter().any(|r| r["path"] == dir.path().join("src/main.ax").display().to_string() && r["line"] == 2 + caller_shift));
+    }
+}
+#[test]
+fn original_arms_do_not_hide_an_earlier_result_binding() {
+    let source = original_arms_source(true, true, 0).replace("fn roundtrip_object(): int {\n", "fn roundtrip_object(): int {\n    let prior: Result<Value, ParseError> = from_json(\"1\")\n");
+    let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false); check(dir.path()); let out = build(dir.path()); assert_eq!(out.status.code(), Some(1));
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); assert_eq!(j["error"]["line"], 5); assert_eq!(j["error"]["column"], 1);
+    assert!(j["error"]["message"].as_str().unwrap().contains("result binding")); assert!(j["error"]["message"].as_str().unwrap().contains("`from_json`"));
+}

@@ -494,3 +494,114 @@ fn called_helper_renaming_missing_spans_and_large_inputs_are_not_guessed() {
     let mut p=called_fixture("parse",false,0);if let Stmt::Let{span,..}=&mut p.functions.last_mut().unwrap().body[0]{*span=point(0);}assert_eq!(explain(&p),runtime_lowering_required());
     let mut p=called_fixture("parse",false,0);if let Stmt::Let{expr:Expr::Call{args,..},..}=&mut p.functions.last_mut().unwrap().body[0]{args[0]=text(&"x".repeat(512));}assert_eq!(explain(&p),runtime_lowering_required());
 }
+
+fn original_arms_fixture(assertion: bool, error_print: bool, shift: usize, caller_shift: usize) -> Program {
+    let mut p = called_fixture("nested", true, shift);
+    let assertion_name = p.functions.iter().find(|f| f.source_name == "assert_true").unwrap().name.clone();
+    let mut printer = p.functions[0].clone();
+    printer.name = "resolved_parse_error_message".into(); printer.source_name = "parse_error_message".into();
+    printer.params = vec![crate::mir::Param { name: "error".into(), ty: Type::Struct("std_serdes_ParseError".into()) }];
+    printer.return_ty = Type::String;
+    printer.body = vec![Stmt::Return { expr: Expr::FieldAccess { base: Box::new(Expr::VarRef { name: "error".into(), ty: printer.params[0].ty.clone() }), field: "message".into(), ty: Type::String }, span: point(36) }];
+    let helper_index = p.functions.len() - 1;
+    p.functions.push(printer);
+    let Stmt::Match { arms, .. } = p.functions[helper_index].body.last_mut().unwrap() else { unreachable!() };
+    if assertion {
+        arms[0].body = vec![Stmt::Return { expr: Expr::Call { name: assertion_name, args: vec![Expr::BinaryCompare {
+            op: crate::mir::CompareOp::Eq, lhs: Box::new(Expr::VarRef { name: "value".into(), ty: value_type() }),
+            rhs: Box::new(helper_value("Object", Expr::VarRef { name: "expected".into(), ty: map_type() })), ty: Type::Bool }], ty: Type::Int }, span: point(9 + shift) }];
+    }
+    if error_print {
+        arms[1].body.insert(0, Stmt::Print { expr: Expr::Call { name: "resolved_parse_error_message".into(),
+            args: vec![Expr::VarRef { name: "error".into(), ty: Type::Struct("std_serdes_ParseError".into()) }], ty: Type::String }, span: point(12 + shift) });
+    }
+    if let Stmt::Print { span, .. } = &mut p.stmts[0] { *span = point(40 + caller_shift); }
+    p
+}
+#[test]
+fn original_result_arms_keep_match_and_independently_shifted_caller_locations() {
+    for assertion in [false, true] { for error_print in [false, true] { for shift in [0, 5] { for caller_shift in [0, 9] {
+        let p = original_arms_fixture(assertion, error_print, shift, caller_shift);
+        let before = serde_json::to_value(&p).unwrap(); let d = explain(&p).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/helper.ax")); assert_eq!((d.line, d.column), (Some(7 + shift), Some(1)));
+        assert!(d.message.contains("serialization/result match")); assert!(d.message.contains("resolved stdlib `to_json`"));
+        assert_eq!(d.related.len(), 1); assert_eq!(d.related[0].path.as_deref(), Some("src/caller.ax"));
+        assert_eq!((d.related[0].line, d.related[0].column), (Some(40 + caller_shift), Some(1)));
+        assert_eq!(d.repair.as_ref().unwrap().action, "edit_source");
+        assert!(d.repair.unwrap().edit.unwrap().contains("Do not force a branch"));
+        if assertion || error_print { assert!(d.help.unwrap().contains("scrutinee-only")); }
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    }}}}
+}
+#[test]
+fn original_result_arms_preserve_earlier_failures_and_unknown_prior_statements() {
+    let mut p = original_arms_fixture(true, true, 0, 0);
+    let h = p.functions.iter().position(|f| f.source_name == "roundtrip_object").unwrap();
+    let mut first = called_fixture("parse", false, 0).functions.last().unwrap().body[0].clone();
+    if let Stmt::Let { span, .. } = &mut first { *span = point(5); }
+    p.functions[h].body.insert(0, first); let d = explain(&p);
+    assert_eq!(d.line, Some(5)); assert!(d.message.contains("result binding")); assert!(d.message.contains("`from_json`"));
+    let mut p = original_arms_fixture(true, true, 0, 0); let h = p.functions.iter().position(|f| f.source_name == "roundtrip_object").unwrap();
+    p.functions[h].body.insert(0, Stmt::Let { name: "unknown".into(), ty: Type::Int, expr: Expr::Call { name: "unknown".into(), args: vec![], ty: Type::Int }, span: point(5) });
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
+#[test]
+fn arm_only_failure_with_accepted_scrutinee_does_not_blame_serialization() {
+    // Counterfactual pure wrappers, not the shipped stdlib: the scrutinee is
+    // accepted by the real purity predicate while assertion evaluation is not.
+    let mut p = original_arms_fixture(true, false, 0, 0);
+    let parser = p.functions.iter_mut().find(|f| f.source_name == "from_json").unwrap();
+    parser.body = vec![Stmt::Return { expr: Expr::EnumVariant { enum_name: "Result".into(), variant: "Ok".into(),
+        field_names: vec![], payloads: vec![helper_value("Int", int(1))], ty: result_type() }, span: point(2) }];
+    p.functions.iter_mut().find(|f| f.source_name == "to_json").unwrap().body = vec![Stmt::Return { expr: text("1"), span: point(20) }];
+    assert!(!allows_static_output_evaluation(&p, &CapabilityConfig::default()));
+    assert_eq!(explain(&p), runtime_lowering_required());
+    // Even when the outer parser remains impure, an accepted inner serializer
+    // must not be named as the first declined operation.
+    let original = original_arms_fixture(true, false, 0, 0);
+    p.functions.iter_mut().find(|f| f.source_name == "from_json").unwrap().body =
+        original.functions.iter().find(|f| f.source_name == "from_json").unwrap().body.clone();
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
+#[test]
+fn original_arms_preserve_provenance_caps_bounds_and_explicit_evidence() {
+    let p = original_arms_fixture(true, true, 0, 0); let c = CapabilityConfig::default();
+    let e = runtime_lowering_required().with_path("already.ax").with_span(3, 8);
+    assert_eq!(enrich(e.clone(), &p, &c, Path::new("/"), Path::new("/")), e);
+    let e = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+    let mut related = Diagnostic::new("build", "prior evidence").with_path("earlier.ax").with_span(2, 1);
+    related.code = Some("build.failed".into()); let e = e.with_related(vec![related.clone()]); let repair = e.repair.clone();
+    let d = enrich(e, &p, &c, Path::new("/"), Path::new("/")); assert_eq!(d.repair, repair); assert_eq!(d.related[0], related);
+    assert_eq!(d.related.len(), 2);
+    let mut local = p.clone(); local.functions.iter_mut().find(|f| f.source_name == "from_json").unwrap().path = "user.ax".into();
+    assert_eq!(explain(&local), runtime_lowering_required());
+    let mut unused = p.clone(); unused.stmts = vec![Stmt::Print { expr: int(1), span: point(40) }];
+    assert_eq!(explain(&unused), runtime_lowering_required());
+    let mut large = p.clone(); let h = large.functions.iter_mut().find(|f| f.source_name == "roundtrip_object").unwrap();
+    let Stmt::Match { arms, .. } = h.body.last_mut().unwrap() else { unreachable!() };
+    let Stmt::Return { expr: Expr::Call { args, .. }, .. } = &mut arms[0].body[0] else { unreachable!() };
+    args[0] = Expr::BinaryCompare { op: crate::mir::CompareOp::Eq, lhs: Box::new(text(&"x".repeat(512))), rhs: Box::new(text("x")), ty: Type::Bool };
+    assert_eq!(explain(&large), runtime_lowering_required());
+    for kind in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c = CapabilityConfig::default(); match kind.name() { "fs"=>c.fs=true,"fs:write"=>c.fs_write=true,"net"=>c.net=true,"process"=>c.process=true,"env"=>c.env=true,"clock"=>c.clock=true,"crypto"=>c.crypto=true,"ffi"=>c.ffi=true,"async"=>c.async_runtime=true,_=>unreachable!() }
+        assert_eq!(enrich(runtime_lowering_required(), &p, &c, Path::new("/"), Path::new("/")), runtime_lowering_required());
+    }
+}
+#[test]
+fn original_arms_keep_probe_ceiling_and_require_an_original_literal_return() {
+    let mut p = original_arms_fixture(true, true, 0, 0);
+    let h = p.functions.iter().position(|f| f.source_name == "roundtrip_object").unwrap();
+    let prefix = (0..29).map(|i| Stmt::Let { name: format!("pad{i}"), ty: Type::Int, expr: int(i), span: point(5) }).collect::<Vec<_>>();
+    p.functions[h].body.splice(..0, prefix); assert_eq!(p.functions[h].body.len(), 32);
+    assert_eq!(explain(&p), runtime_lowering_required());
+    let mut earlier = called_fixture("parse", false, 0).functions.last().unwrap().body[0].clone();
+    if let Stmt::Let { span, .. } = &mut earlier { *span = point(5); }
+    p.functions[h].body[0] = earlier; assert_eq!(explain(&p).line, Some(5));
+    let mut p = original_arms_fixture(true, false, 0, 0);
+    let assertion_name = p.functions.iter().find(|f| f.source_name == "assert_true").unwrap().name.clone();
+    let helper = p.functions.iter_mut().find(|f| f.source_name == "roundtrip_object").unwrap();
+    let Stmt::Match { arms, .. } = helper.body.last_mut().unwrap() else { unreachable!() };
+    arms[1].body = vec![Stmt::Return { expr: Expr::Call { name: assertion_name, args: vec![Expr::Literal(LiteralValue::Bool(true))], ty: Type::Int }, span: point(13) }];
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
