@@ -84,10 +84,67 @@ fn arms_data(arms: &[crate::mir::MatchArm], p: &Program, budget: &mut usize) -> 
         _ => false,
     }))
 }
+// Eligibility alone is not proof that a pure helper's materialization can
+// succeed. Skip accepted earlier callers only for this closed, total shape.
+fn accepted_caller_data(p: &Program, name: &str, budget: &mut usize) -> bool {
+    let Some(f) = p.functions.iter().find(|f| f.name == name) else { return false; };
+    if f.path.is_empty() || f.path.starts_with("<stdlib>/") || !f.params.is_empty() || f.return_ty != Type::Int
+        || f.is_async || f.is_extern || f.is_property || f.body.len() > 32 { return false; }
+    let Some((Stmt::Return { expr: Expr::Literal(LiteralValue::Int(_)), .. }, prefix)) = f.body.split_last() else { return false; };
+    spend(budget) && prefix.iter().all(|s| spend(budget) && match s {
+        Stmt::Let { expr, .. } => data(expr,p,budget),
+        _ => false,
+    })
+}
+fn accepts_program(p: &Program, c: &CapabilityConfig, root: &Path, fs: &Path, probes: &std::cell::Cell<usize>) -> Option<bool> {
+    let left = probes.get().checked_sub(1)?; probes.set(left);
+    Some(allows_static_output_evaluation(p,c) || lower_i64_exit_program(p,c,root,fs).is_some()
+        || lower_i64_top_level_output_program(p,c,root,fs).is_some())
+}
 pub(super) fn enrich(error: Diagnostic, p: &Program, c: &CapabilityConfig, root: &Path, fs: &Path) -> Diagnostic {
     if error.code.as_deref() != Some("backend.runtime_lowering_required") || error.path.is_some() || error.line.is_some() || error.column.is_some()
         || p.path.is_empty() || !p.statics.is_empty() || crate::manifest::KNOWN_CAPABILITIES.iter().any(|k| c.enabled(*k)) { return error; }
-    let [Stmt::Print { expr: Expr::Call { name, args, ty: Type::Int }, span: caller, .. }] = p.stmts.as_slice() else { return error; };
+    if p.stmts.len() > 32 { return error; }
+    let probes = std::cell::Cell::new(33usize);
+    let mut budget = 512;
+    if p.stmts.len() == 1 { return enrich_caller(error,p,c,root,fs,0,&mut budget,&probes); }
+    // Root prefixes preserve every definition/import. Later prints are removed
+    // only in diagnostic counterfactuals, never in the compiled program.
+    let mut prefix = p.clone(); prefix.stmts.clear();
+    if accepts_program(&prefix,c,root,fs,&probes) != Some(true) { return error; }
+    for (i, stmt) in p.stmts.iter().enumerate() {
+        if !spend(&mut budget) { return error; }
+        let admitted = match stmt {
+            Stmt::Print { expr: expr @ Expr::Literal(LiteralValue::Int(_) | LiteralValue::Bool(_) | LiteralValue::String(_)), .. } => data(expr,p,&mut budget),
+            Stmt::Print { expr: Expr::Call { name, args, ty: Type::Int }, .. } => args.is_empty() && spend(&mut budget)
+                && p.functions.iter().filter(|f| f.name == *name).count() == 1,
+            _ => false,
+        };
+        if !admitted { return error; }
+        prefix.stmts.push(stmt.clone());
+        match accepts_program(&prefix,c,root,fs,&probes) {
+            Some(true) => {
+                if let Stmt::Print { expr: Expr::Call { name, .. }, .. } = stmt {
+                    if !accepted_caller_data(p,name,&mut budget) { return error; }
+                }
+                continue;
+            },
+            Some(false) => {
+                // Do not skip an earlier declined/unknown caller to blame a
+                // later familiar helper. Only this first declined root enters.
+                let mut located = enrich_caller(error,&prefix,c,root,fs,i,&mut budget,&probes);
+                if located.path.is_some() {
+                    if let Some(help) = &mut located.help { help.push_str("; this is the first declined top-level print prefix after accepted earlier print prefixes. Later prints were omitted only for diagnostic isolation; all definitions, capabilities and selected caller remain. Do not remove or reorder output as a repair"); }
+                }
+                return located;
+            }
+            None => return error,
+        }
+    }
+    error
+}
+fn enrich_caller(error: Diagnostic, p: &Program, c: &CapabilityConfig, root: &Path, fs: &Path, caller_index: usize, budget: &mut usize, probes: &std::cell::Cell<usize>) -> Diagnostic {
+    let Some(Stmt::Print { expr: Expr::Call { name, args, ty: Type::Int }, span: caller, .. }) = p.stmts.get(caller_index) else { return error; };
     if !args.is_empty() || p.functions.iter().filter(|f| f.name == *name).count() != 1 { return error; }
     let Some(index) = p.functions.iter().position(|f| f.name == *name) else { return error; };
     let helper = &p.functions[index];
@@ -105,30 +162,26 @@ pub(super) fn enrich(error: Diagnostic, p: &Program, c: &CapabilityConfig, root:
     };
     if helper.body[..helper.body.len()-1].iter().any(|s| matches!(s, Stmt::Return { .. } | Stmt::Match { .. })) { return error; }
     if !helper.body.iter().enumerate().any(|(i,s)| operation(s,p,&helper.body[..i]).is_some()) { return error; }
-    // Preserve the original <=32-statement / <=33-prefix-probe ceiling.
-    let probes = std::cell::Cell::new(33usize);
+    // Root selection and helper/witness probes share the same ceiling.
     let accepts = |body: Vec<Stmt>| {
-        let left = probes.get().checked_sub(1)?; probes.set(left);
         let mut probe = p.clone(); probe.functions[index].body = body;
-        Some(allows_static_output_evaluation(&probe,c) || lower_i64_exit_program(&probe,c,root,fs).is_some()
-            || lower_i64_top_level_output_program(&probe,c,root,fs).is_some())
+        accepts_program(&probe,c,root,fs,probes)
     };
     let accepted = |count: usize| {
         let mut body = helper.body[..count].to_vec();
         if count < helper.body.len() { body.push(terminal.clone()); }
         accepts(body)
     };
-    let mut budget = 512;
     if accepted(0) != Some(true) { return error; }
     for (i,stmt) in helper.body.iter().enumerate() {
-        if !spend(&mut budget) { return error; }
+        if !spend(budget) { return error; }
         let op = operation(stmt,p,&helper.body[..i]);
         let admitted = if op.is_some() { match stmt {
-            Stmt::Let { expr, .. } => call_data(expr, p, &mut budget),
-            Stmt::Match { expr, arms, .. } => call_data(expr, p, &mut budget) && arms_data(arms, p, &mut budget),
+            Stmt::Let { expr, .. } => call_data(expr, p, budget),
+            Stmt::Match { expr, arms, .. } => call_data(expr, p, budget) && arms_data(arms, p, budget),
             _ => false,
         } } else { match stmt {
-            Stmt::Let { expr, .. } | Stmt::Print { expr, .. } => data(expr,p,&mut budget),
+            Stmt::Let { expr, .. } | Stmt::Print { expr, .. } => data(expr,p,budget),
             Stmt::Return { expr: Expr::Literal(LiteralValue::Int(_)), .. } => true,
             _ => false,
         } };

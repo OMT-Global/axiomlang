@@ -605,3 +605,72 @@ fn original_arms_keep_probe_ceiling_and_require_an_original_literal_return() {
     arms[1].body = vec![Stmt::Return { expr: Expr::Call { name: assertion_name, args: vec![Expr::Literal(LiteralValue::Bool(true))], ty: Type::Int }, span: point(13) }];
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn multiprint_fixture(mode: &str, body_shift: usize, caller_gap: usize) -> (Program, usize) {
+    let mut p = original_arms_fixture(false, false, body_shift, 0);
+    let mut call = p.stmts.remove(0); let first = 17 + caller_gap;
+    if let Stmt::Print { span, .. } = &mut call { *span = point(first + usize::from(mode == "before")); }
+    let literal = Stmt::Print { expr: int(1), span: point(first + usize::from(mode != "before")) };
+    p.stmts = match mode { "before"=>vec![literal,call], "after"=>vec![call,literal], "repeat"=>{
+        let mut next=call.clone(); if let Stmt::Print{span,..}=&mut next{*span=point(first+1);} vec![call,next]
+    }, _=>unreachable!() };
+    (p, first + usize::from(mode == "before"))
+}
+#[test]
+fn multiprint_literal_neighbors_and_repeated_call_locate_first_caller_and_body() {
+    for mode in ["before","after","repeat"] { for shift in [0,5] { for gap in [0,5] {
+        let (p,caller) = multiprint_fixture(mode,shift,gap); let before=serde_json::to_value(&p).unwrap();
+        let d=explain(&p).normalized_for_json(); assert_eq!(d.code.as_deref(),Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(),Some("src/helper.ax")); assert_eq!((d.line,d.column),(Some(7+shift),Some(1)));
+        assert!(d.message.contains("serialization/result match")); assert_eq!(d.related.len(),1);
+        assert_eq!(d.related[0].path.as_deref(),Some("src/caller.ax")); assert_eq!((d.related[0].line,d.related[0].column),(Some(caller),Some(1)));
+        assert!(d.help.unwrap().contains("top-level")); assert_eq!(d.repair.unwrap().action,"edit_source"); assert_eq!(serde_json::to_value(&p).unwrap(),before);
+    }}}
+}
+fn good_print_helper(p: &mut Program) -> Expr {
+    let mut good=p.functions.iter().find(|f| f.source_name=="roundtrip_object").unwrap().clone();
+    good.name="resolved_good".into();good.source_name="valid_helper".into();good.path="src/good.ax".into();good.body=vec![Stmt::Return{expr:int(41),span:point(2)}];
+    p.functions.push(good);Expr::Call{name:"resolved_good".into(),args:vec![],ty:Type::Int}
+}
+#[test]
+fn multiprint_accepted_helpers_before_and_after_do_not_steal_failure() {
+    for first in [false,true] {
+        let mut p=original_arms_fixture(false,false,0,0);let good=good_print_helper(&mut p);let bad=p.stmts.remove(0);
+        let other=Stmt::Print{expr:good,span:point(39)};p.stmts=if first{vec![other,bad]}else{vec![bad,other]};
+        let d=explain(&p);assert_eq!(d.path.as_deref(),Some("src/helper.ax"));assert_eq!(d.line,Some(7));assert_eq!(d.related[0].line,Some(40));
+    }
+}
+#[test]
+fn multiprint_first_failed_helper_wins_and_unknown_prior_root_is_not_skipped() {
+    let mut p=original_arms_fixture(false,false,0,0);let bad=p.stmts.remove(0);
+    let mut earlier=called_fixture("parse",false,20).functions.last().unwrap().clone();earlier.name="resolved_earlier".into();earlier.source_name="earlier".into();earlier.path="src/earlier.ax".into();
+    p.functions.push(earlier);p.stmts=vec![Stmt::Print{expr:Expr::Call{name:"resolved_earlier".into(),args:vec![],ty:Type::Int},span:point(17)},bad];
+    let d=explain(&p);assert_eq!(d.path.as_deref(),Some("src/earlier.ax"));assert_eq!(d.line,Some(24));assert!(d.message.contains("`from_json`"));assert_eq!(d.related[0].line,Some(17));
+    let mut p=original_arms_fixture(false,false,0,0);p.stmts.insert(0,Stmt::Let{name:"unhandled_root".into(),ty:Type::Int,expr:int(1),span:point(17)});
+    assert_eq!(explain(&p),runtime_lowering_required());
+    // Eligibility is not an interpreter-success proof. Do not execute this
+    // expression or skip it to assign a later serialization location.
+    let mut p=original_arms_fixture(false,false,0,0);let good=good_print_helper(&mut p);
+    p.functions.iter_mut().find(|f|f.source_name=="valid_helper").unwrap().body=vec![Stmt::Return{expr:Expr::BinaryAdd{op:crate::mir::ArithmeticOp::Div,lhs:Box::new(int(1)),rhs:Box::new(int(0)),ty:Type::Int},span:point(2)}];
+    p.stmts.insert(0,Stmt::Print{expr:good,span:point(17)});
+    assert_eq!(explain(&p),runtime_lowering_required());
+}
+#[test]
+fn multiprint_literal_only_and_valid_calls_stay_accepted_and_unlocated() {
+    let mut p=original_arms_fixture(false,false,0,0);p.stmts=vec![Stmt::Print{expr:int(1),span:point(17)},Stmt::Print{expr:text("ok"),span:point(18)}];
+    assert!(allows_static_output_evaluation(&p,&CapabilityConfig::default()));assert_eq!(explain(&p),runtime_lowering_required());
+    let good=good_print_helper(&mut p);p.stmts.insert(1,Stmt::Print{expr:good,span:point(18)});
+    assert!(allows_static_output_evaluation(&p,&CapabilityConfig::default()));assert_eq!(explain(&p),runtime_lowering_required());
+}
+#[test]
+fn multiprint_bounds_and_existing_evidence_remain_fail_closed() {
+    let (p,_)=multiprint_fixture("before",0,0);let c=CapabilityConfig::default();
+    let e=runtime_lowering_required().with_path("already.ax").with_span(2,3);assert_eq!(enrich(e.clone(),&p,&c,Path::new("/"),Path::new("/")),e);
+    let e=runtime_lowering_required().with_repair("run_command",None::<String>,Some("axiomc doctor"));let repair=e.repair.clone();assert_eq!(enrich(e,&p,&c,Path::new("/"),Path::new("/")).repair,repair);
+    let mut large=p.clone();large.stmts[0]=Stmt::Print{expr:text(&"x".repeat(512)),span:point(17)};assert_eq!(explain(&large),runtime_lowering_required());
+    let mut long=p.clone();while long.stmts.len()<33{long.stmts.push(Stmt::Print{expr:int(1),span:point(50)});}assert_eq!(explain(&long),runtime_lowering_required());
+    for kind in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c=CapabilityConfig::default();match kind.name(){"fs"=>c.fs=true,"fs:write"=>c.fs_write=true,"net"=>c.net=true,"process"=>c.process=true,"env"=>c.env=true,"clock"=>c.clock=true,"crypto"=>c.crypto=true,"ffi"=>c.ffi=true,"async"=>c.async_runtime=true,_=>unreachable!()}
+        assert_eq!(enrich(runtime_lowering_required(),&p,&c,Path::new("/"),Path::new("/")),runtime_lowering_required());
+    }
+}

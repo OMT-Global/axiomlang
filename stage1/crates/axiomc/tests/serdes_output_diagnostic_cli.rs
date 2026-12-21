@@ -314,3 +314,43 @@ fn original_arms_do_not_hide_an_earlier_result_binding() {
     let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); assert_eq!(j["error"]["line"], 5); assert_eq!(j["error"]["column"], 1);
     assert!(j["error"]["message"].as_str().unwrap().contains("result binding")); assert!(j["error"]["message"].as_str().unwrap().contains("`from_json`"));
 }
+
+fn multiprint_source(mode: &str, gap: usize, shift: usize) -> String {
+    let original=include_str!("../../../examples/stdlib_serdes/src/main.ax");
+    let body=original.lines().take(16).enumerate().map(|(i,l)|match i{8=>"            return 0",11=>"",_=>l}).collect::<Vec<_>>().join("\n");
+    let prints=match mode{"single"=>"print roundtrip_object()\n","before"=>"print 1\nprint roundtrip_object()\n","after"=>"print roundtrip_object()\nprint 1\n","repeat"=>"print roundtrip_object()\nprint roundtrip_object()\n",_=>unreachable!()};
+    format!("{}{body}\n{}{prints}","\n".repeat(shift),"\n".repeat(gap))
+}
+#[test]
+fn multiprint_original_six_cases_and_body_shifts_keep_first_caller_location() {
+    for mode in ["before","after","repeat"] {for gap in [0,5] {for shift in [0,5] {
+        let source=multiprint_source(mode,gap,shift);let caller=source.lines().position(|l|l=="print roundtrip_object()").unwrap()+1;
+        let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert_eq!(out.status.code(),Some(1));assert!(out.stderr.is_empty());
+        let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();let e=&j["error"];
+        assert_eq!(e["code"],"backend.runtime_lowering_required");assert_eq!(e["path"],dir.path().join("src/main.ax").display().to_string());assert_eq!(e["line"],7+shift);assert_eq!(e["column"],1);
+        assert!(e["message"].as_str().unwrap().contains("serialization/result match"));assert_eq!(e["repair"]["action"],"edit_source");
+        let calls=e["related"].as_array().unwrap().iter().filter(|r|r["path"]==e["path"]&&r["line"]==caller&&r["column"]==1).count();assert_eq!(calls,1);
+        assert!(j["binary"].is_null());assert!(j["generated_rust"].is_null());
+    }}}
+}
+#[test]
+fn multiprint_valid_helper_before_and_after_and_earlier_declined_helper() {
+    for first in [false,true] {
+        let mut source=multiprint_source("single",0,0).replace("print roundtrip_object()\n","");
+        source.push_str("fn valid_helper(): int {\nreturn 41\n}\n");source.push_str(if first{"print valid_helper()\nprint roundtrip_object()\n"}else{"print roundtrip_object()\nprint valid_helper()\n"});
+        let caller=source.lines().position(|l|l=="print roundtrip_object()").unwrap()+1;let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert_eq!(out.status.code(),Some(1));
+        let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["error"]["line"],7);assert!(j["error"]["related"].as_array().unwrap().iter().any(|r|r["line"]==caller));
+    }
+    let mut source=multiprint_source("single",0,0).replace("print roundtrip_object()\n","");
+    source.push_str("fn earlier(): int {\nlet prior: Result<Value, ParseError> = from_json(\"1\")\nreturn 0\n}\nprint earlier()\nprint roundtrip_object()\n");
+    let line=source.lines().position(|l|l.starts_with("let prior:")).unwrap()+1;let caller=source.lines().position(|l|l=="print earlier()").unwrap()+1;
+    let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert_eq!(out.status.code(),Some(1));let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(j["error"]["code"],"backend.runtime_lowering_required");assert_eq!(j["error"]["line"],line);assert!(j["error"]["message"].as_str().unwrap().contains("`from_json`"));assert!(j["error"]["related"].as_array().unwrap().iter().any(|r|r["line"]==caller));
+}
+#[test]
+fn multiprint_literal_only_and_unused_serialization_helper_compile() {
+    let body=multiprint_source("single",0,0).replace("print roundtrip_object()\n","");
+    for extra in ["print 1\nprint 2\n","fn valid_helper(): int {\nreturn 41\n}\nprint 1\nprint valid_helper()\nprint 2\n"] {
+        let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&(body.clone()+extra),false);check(dir.path());let out=build(dir.path());assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stdout));let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["ok"],true);assert!(j["generated_rust"].is_null());
+    }
+}
