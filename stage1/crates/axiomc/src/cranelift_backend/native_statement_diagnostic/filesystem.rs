@@ -35,6 +35,13 @@ pub(super) fn enrich(error: Diagnostic, program: &Program, capabilities: &Capabi
         "before statement lowering, so native support for this statement is required, not broader permissions; ",
         "location is the containing statement, not an expression token; evaluator fallback remains forbidden"
     ).into());
+    if error.repair.is_none() {
+        error = error.with_repair("edit_source", Some(concat!(
+            "Replace the filesystem read/metadata call in the highlighted statement with data already ",
+            "available without filesystem access, or remove that operation for this backend. ",
+            "Keep the existing capability limits and do not enable evaluator fallback."
+        )), None::<String>);
+    }
     error
 }
 

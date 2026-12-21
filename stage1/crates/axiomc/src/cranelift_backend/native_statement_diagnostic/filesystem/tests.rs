@@ -114,3 +114,69 @@ fn prior_locations_other_errors_permissions_statics_and_missing_spans_are_preser
     let p = program(vec![read_match(0, "fs_read")]);
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+#[test]
+fn identified_read_guard_supplies_specific_structured_source_edit_after_normalization() {
+    let p = program(vec![read_match(3, "std_fs_read_file")]);
+    let d = explain(&p).normalized_for_json();
+    let expected = concat!(
+        "Replace the filesystem read/metadata call in the highlighted statement with data already ",
+        "available without filesystem access, or remove that operation for this backend. ",
+        "Keep the existing capability limits and do not enable evaluator fallback."
+    );
+    let repair = d.repair.as_ref().expect("identified filesystem repair");
+    assert_eq!(repair.action, "edit_source");
+    assert_eq!(repair.edit.as_deref(), Some(expected));
+    assert_eq!(repair.command, None);
+    assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+    assert_eq!((d.line, d.column), (Some(3), Some(1)));
+    assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+    assert_eq!(d.normalized_for_json(), d); // Explicit guidance survives normalization.
+    let value = serde_json::to_value(&d).unwrap();
+    assert_eq!(value["repair"], serde_json::json!({"action": "edit_source", "edit": expected}));
+}
+
+#[test]
+fn caller_supplied_repairs_are_never_replaced_at_the_identified_guard() {
+    let p = program(vec![read_match(6, "std_fs_read_file")]);
+    let mut cap = CapabilityConfig::default(); cap.fs = true;
+    for input in [
+        runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor")),
+        runtime_lowering_required().with_repair("edit_source", Some("Keep this caller-owned repair."), None::<String>),
+        runtime_lowering_required().normalized_for_json(),
+    ] {
+        let expected = input.repair.clone();
+        let result = enrich(input, &p, &cap).normalized_for_json();
+        assert_eq!(result.repair, expected);
+        assert_eq!((result.line, result.column), (Some(6), Some(1)));
+    }
+}
+
+#[test]
+fn repair_selection_uses_identified_guard_not_error_message_text() {
+    let p = program(vec![read_match(3, "fs_read")]);
+    let mut cap = CapabilityConfig::default(); cap.fs = true;
+    let opaque = Diagnostic::new("build", "opaque wording").with_code("backend.runtime_lowering_required");
+    assert_eq!(enrich(opaque, &p, &cap).normalized_for_json().repair.unwrap().action, "edit_source");
+    let spoof = Diagnostic::new("build", "filesystem-read guard declined this statement").with_code("unrelated");
+    assert_eq!(enrich(spoof.clone(), &p, &cap).normalized_for_json(), spoof.normalized_for_json());
+    let empty = program(Vec::new());
+    let spoof = Diagnostic::new("build", "filesystem-read guard declined this statement")
+        .with_code("backend.runtime_lowering_required");
+    assert_eq!(enrich(spoof.clone(), &empty, &cap).normalized_for_json(), spoof.normalized_for_json());
+}
+
+#[test]
+fn generic_repairs_and_unrelated_diagnostics_remain_byte_identical() {
+    let p = program(vec![Stmt::Print { expr: Expr::Literal(LiteralValue::Int(42)), span: point(2) }]);
+    let before = runtime_lowering_required().normalized_for_json();
+    let after = explain(&p).normalized_for_json();
+    assert_eq!(serde_json::to_vec(&after).unwrap(), serde_json::to_vec(&before).unwrap());
+    assert_eq!(after.repair.unwrap().action, "rerun_command");
+    let p = program(vec![read_match(3, "fs_read")]);
+    let mut cap = CapabilityConfig::default(); cap.fs = true;
+    let explicit = Diagnostic::new("type", "unrelated type error").with_code("type.error")
+        .with_path("other.ax").with_span(8, 2);
+    let result = enrich(explicit.clone(), &p, &cap).normalized_for_json();
+    assert_eq!(serde_json::to_vec(&result).unwrap(), serde_json::to_vec(&explicit.normalized_for_json()).unwrap());
+}
