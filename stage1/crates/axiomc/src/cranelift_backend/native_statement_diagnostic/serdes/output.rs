@@ -2,6 +2,7 @@
 use super::*;
 mod contexts;
 mod testing_import;
+mod called_helper;
 
 fn serializer<'a>(expr: &Expr, program: &'a Program) -> Option<&'a Function> {
     let Expr::Call { name, args, ty: Type::String } = expr else { return None; };
@@ -48,6 +49,7 @@ pub(super) fn enrich(
 ) -> Diagnostic {
     let error = testing_import::enrich(error, program, capabilities, package_root, fs_root);
     let error = contexts::enrich(error, program, capabilities, package_root, fs_root);
+    let error = called_helper::enrich(error, program, capabilities, package_root, fs_root);
     if error.code.as_deref() != Some("backend.runtime_lowering_required")
         || error.path.is_some() || error.line.is_some() || error.column.is_some()
         || program.path.is_empty() || !program.statics.is_empty()

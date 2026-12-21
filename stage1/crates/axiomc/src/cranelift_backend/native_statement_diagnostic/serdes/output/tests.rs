@@ -423,3 +423,74 @@ fn testing_decision_uses_recorded_metadata_not_user_shift_or_hardcoded_location(
     *p.functions.iter_mut().find(|f|f.name==helper.name).unwrap()=helper.clone();
     let d=testing_decision(&p,&helper,true);assert_eq!((d.line,d.column),(Some(9),Some(3)));assert_eq!(d.path.as_deref(),Some("<stdlib>/testing.ax"));
 }
+
+fn helper_value(variant: &str, payload: Expr) -> Expr {
+    Expr::EnumVariant { enum_name: "std_serdes_Value".into(), variant: variant.into(), field_names: Vec::new(), payloads: vec![payload], ty: value_type() }
+}
+fn helper_map() -> Expr {
+    let array_ty=Type::Array(Box::new(value_type()),Some(2));
+    let fields=[("name",helper_value("Text",text("agent"))),("ready",helper_value("Bool",Expr::Literal(LiteralValue::Bool(true)))),
+        ("count",helper_value("Int",int(3))),("ratio",helper_value("Float",Expr::Literal(LiteralValue::Numeric{raw:"1.5".into(),ty:crate::syntax::NumericType::F64}))),
+        ("tags",helper_value("Array",Expr::ArrayLiteral{elements:vec![helper_value("Text",text("cli")),helper_value("Text",text("worker"))],ty:array_ty})),
+        ("meta",helper_value("Object",Expr::MapLiteral{entries:vec![crate::mir::MapEntry{key:text("kind"),value:helper_value("Text",text("job"))}],ty:map_type()}))];
+    Expr::MapLiteral{entries:fields.into_iter().map(|(key,value)|crate::mir::MapEntry{key:text(key),value}).collect(),ty:map_type()}
+}
+fn called_fixture(kind: &str, testing: bool, shift: usize) -> Program {
+    let mut p=if testing {recorded_testing_fixture(false,0,false).0}else{fixture(0,"m")};
+    p.path="src/caller.ax".into();let start=if testing{4}else{3}+shift;
+    let mut body=Vec::new();
+    if kind!="parse" && kind!="constant" {for (i,name) in ["actual","expected"].iter().enumerate(){body.push(Stmt::Let{name:(*name).into(),ty:map_type(),expr:helper_map(),span:point(start+1+i)});}}
+    if kind=="serialize" {body.push(Stmt::Let{name:"s".into(),ty:Type::String,expr:output(Expr::VarRef{name:"actual".into(),ty:map_type()}),span:point(start+3)});}
+    if kind=="parse" {body.push(Stmt::Let{name:"r".into(),ty:result_type(),expr:Expr::Call{name:"resolved_from_json".into(),args:vec![text("1")],ty:result_type()},span:point(start+1)});}
+    if kind=="nested" {
+        let Stmt::Match{mut arms,..}=imported_fixture(0).stmts.remove(0) else{unreachable!()};
+        for (i,arm) in arms.iter_mut().enumerate(){arm.body=vec![Stmt::Return{expr:int(i as i64),span:point(start+5+i*3)}];}
+        body.push(Stmt::Match{expr:Expr::Call{name:"resolved_from_json".into(),args:vec![output(Expr::VarRef{name:"actual".into(),ty:map_type()})],ty:result_type()},arms,span:point(start+3)});
+    }else{body.push(Stmt::Return{expr:int(0),span:point(start+4)});}
+    p.functions.push(Function{name:"resolved_roundtrip".into(),source_name:"roundtrip_object".into(),path:"src/helper.ax".into(),params:Vec::new(),return_ty:Type::Int,body,
+        is_property:false,is_async:false,is_extern:false,extern_abi:None,extern_library:None,line:start,column:1});
+    p.stmts=vec![Stmt::Print{expr:Expr::Call{name:"resolved_roundtrip".into(),args:Vec::new(),ty:Type::Int},span:point(40+shift)}];p
+}
+#[test]
+fn called_helper_three_shapes_locate_body_statements_not_caller_print() {
+    for kind in ["serialize","parse","nested"] {for testing in [false,true] {for shift in [0,5] {
+        let p=called_fixture(kind,testing,shift);let before=serde_json::to_value(&p).unwrap();let d=explain(&p).normalized_for_json();
+        let start=if testing{4}else{3}+shift;let line=start+if kind=="parse"{1}else{3};
+        assert_eq!(d.code.as_deref(),Some("backend.runtime_lowering_required"));assert_eq!(d.path.as_deref(),Some("src/helper.ax"));assert_eq!((d.line,d.column),(Some(line),Some(1)));
+        assert!(d.message.contains("first declined called-helper compilation prefix"));assert!(d.message.contains("`roundtrip_object`"));assert!(!d.message.contains("resolved_roundtrip"));
+        assert!(d.message.contains(if kind=="parse"{"`from_json`"}else{"`to_json`"}));assert!(d.help.unwrap().contains("not the caller print"));
+        let repair=d.repair.unwrap();assert_eq!(repair.action,"edit_source");assert!(repair.edit.unwrap().contains("Ok/Err branches, returns"));assert_eq!(serde_json::to_value(&p).unwrap(),before);
+    }}}
+}
+#[test]
+fn called_helper_constant_map_prefix_and_unused_helper_controls_remain_accepted() {
+    for kind in ["constant","maps"] {for testing in [false,true] {
+        let p=called_fixture(kind,testing,0);assert!(allows_static_output_evaluation(&p,&CapabilityConfig::default()));assert_eq!(explain(&p),runtime_lowering_required());
+    }}
+    let mut p=called_fixture("serialize",false,0);p.stmts=vec![Stmt::Print{expr:int(1),span:point(40)}];
+    assert!(allows_static_output_evaluation(&p,&CapabilityConfig::default()));assert_eq!(explain(&p),runtime_lowering_required());
+}
+#[test]
+fn called_helper_earlier_operations_unknown_statements_and_local_names_keep_priority() {
+    let mut p=called_fixture("serialize",false,0);let r=called_fixture("parse",false,0).functions.last().unwrap().body[0].clone();p.functions.last_mut().unwrap().body.insert(0,r);
+    let d=explain(&p);assert_eq!(d.line,Some(4));assert!(d.message.contains("result binding"));assert!(d.message.contains("`from_json`"));
+    let mut p=called_fixture("serialize",false,0);p.functions[1].path="user.ax".into();assert_eq!(explain(&p),runtime_lowering_required());
+    let mut p=called_fixture("serialize",false,0);p.functions.last_mut().unwrap().body.insert(0,Stmt::Let{name:"unknown".into(),ty:Type::Int,expr:Expr::Call{name:"unknown_call".into(),args:Vec::new(),ty:Type::Int},span:point(3)});
+    assert_eq!(explain(&p),runtime_lowering_required());
+}
+#[test]
+fn called_helper_preserves_existing_repairs_locations_and_capabilities() {
+    let p=called_fixture("parse",false,0);let c=CapabilityConfig::default();
+    let error=runtime_lowering_required().with_path("already.ax").with_span(2,3);assert_eq!(enrich(error.clone(),&p,&c,Path::new("/"),Path::new("/")),error);
+    let error=runtime_lowering_required().with_repair("run_command",None::<String>,Some("axiomc doctor"));let r=error.repair.clone();assert_eq!(enrich(error,&p,&c,Path::new("/"),Path::new("/")).repair,r);
+    for k in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c=CapabilityConfig::default();match k.name(){"fs"=>c.fs=true,"fs:write"=>c.fs_write=true,"net"=>c.net=true,"process"=>c.process=true,"env"=>c.env=true,"clock"=>c.clock=true,"crypto"=>c.crypto=true,"ffi"=>c.ffi=true,"async"=>c.async_runtime=true,_=>unreachable!()}
+        assert_eq!(enrich(runtime_lowering_required(),&p,&c,Path::new("/"),Path::new("/")),runtime_lowering_required());
+    }
+}
+#[test]
+fn called_helper_renaming_missing_spans_and_large_inputs_are_not_guessed() {
+    let mut p=called_fixture("parse",false,0);p.functions.last_mut().unwrap().source_name="another_helper".into();assert!(explain(&p).message.contains("`another_helper`"));
+    let mut p=called_fixture("parse",false,0);if let Stmt::Let{span,..}=&mut p.functions.last_mut().unwrap().body[0]{*span=point(0);}assert_eq!(explain(&p),runtime_lowering_required());
+    let mut p=called_fixture("parse",false,0);if let Stmt::Let{expr:Expr::Call{args,..},..}=&mut p.functions.last_mut().unwrap().body[0]{args[0]=text(&"x".repeat(512));}assert_eq!(explain(&p),runtime_lowering_required());
+}

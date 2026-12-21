@@ -209,3 +209,41 @@ fn testing_import_arithmetic_other_import_and_local_helper_controls_compile() {
         let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["ok"],true);assert!(j["generated_rust"].is_null());
     }
 }
+
+const HELPER_MAP_LETS: &str = "    let actual: {string: Value} = {\"name\": Text(\"agent\"), \"ready\": Bool(true), \"count\": Int(3), \"ratio\": Float(1.5f64), \"tags\": Array([Text(\"cli\"), Text(\"worker\")]), \"meta\": Object({\"kind\": Text(\"job\")})}\n    let expected: {string: Value} = {\"name\": Text(\"agent\"), \"ready\": Bool(true), \"count\": Int(3), \"ratio\": Float(1.5f64), \"tags\": Array([Text(\"cli\"), Text(\"worker\")]), \"meta\": Object({\"kind\": Text(\"job\")})}\n";
+fn called_source(kind: &str, testing: bool, shift: usize) -> String {
+    let body=match kind {
+        "constant"=>"    return 0\n".into(),
+        "maps"=>format!("{HELPER_MAP_LETS}    return 0\n"),
+        "serialize"=>format!("{HELPER_MAP_LETS}    let s: string = to_json(actual)\n    return 0\n"),
+        "parse"=>"    let r: Result<Value, ParseError> = from_json(\"1\")\n    return 0\n".into(),
+        "nested"=>format!("{HELPER_MAP_LETS}    match from_json(to_json(actual)) {{\n        Ok(value) {{\n            return 0\n        }}\n        Err(error) {{\n            return 1\n        }}\n    }}\n"),
+        _=>unreachable!(),
+    };
+    format!("{}import \"std/serdes.ax\"\n{}\nfn roundtrip_object(): int {{\n{body}}}\n\nprint roundtrip_object()\n","\n".repeat(shift),if testing{"import \"std/testing.ax\"\n"}else{""})
+}
+#[test]
+fn called_serdes_helper_body_cases_and_shifts_distinguish_root_caller() {
+    for kind in ["serialize","parse","nested"] {for testing in [false,true] {for shift in [0,5] {
+        let source=called_source(kind,testing,shift);let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());
+        let out=build(dir.path());assert_eq!(out.status.code(),Some(1));assert!(out.stderr.is_empty());let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
+        let start=if testing{4}else{3}+shift;let line=start+if kind=="parse"{1}else{3};
+        assert_eq!(j["error"]["code"],"backend.runtime_lowering_required");assert_eq!(j["error"]["path"],dir.path().join("src/main.ax").display().to_string());assert_eq!(j["error"]["line"],line);assert_eq!(j["error"]["column"],1);
+        let msg=j["error"]["message"].as_str().unwrap();assert!(msg.contains("first declined called-helper compilation prefix"));assert!(msg.contains("`roundtrip_object`"));assert!(msg.contains(if kind=="parse"{"`from_json`"}else{"`to_json`"}));
+        assert!(j["error"]["help"].as_str().unwrap().contains("not the caller print"));assert_eq!(j["error"]["repair"]["action"],"edit_source");assert!(j["error"]["repair"]["edit"].as_str().unwrap().contains("Ok/Err branches, returns"));
+        assert!(j["binary"].is_null());assert!(j["generated_rust"].is_null());
+    }}}
+}
+#[test]
+fn called_serdes_constant_maps_unused_and_local_lookalike_controls_compile() {
+    let mut cases=Vec::new();for kind in ["constant","maps"] {for testing in [false,true] {cases.push(called_source(kind,testing,0));}}
+    cases.push("import \"std/serdes.ax\"\nfn unused(): int {\n    let r: Result<Value, ParseError> = from_json(\"1\")\n    return 0\n}\nprint 1\n".into());
+    cases.push("fn from_json(value: string): int {\nreturn 1\n}\nfn renamed(): int {\nlet n: int = from_json(\"1\")\nreturn 0\n}\nprint renamed()\n".into());
+    for source in cases {let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stdout));let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["ok"],true);assert!(j["generated_rust"].is_null());}
+}
+#[test]
+fn called_serdes_earlier_result_binding_wins_over_later_serialization() {
+    let source=called_source("serialize",false,0).replace("fn roundtrip_object(): int {\n","fn roundtrip_object(): int {\n    let r: Result<Value, ParseError> = from_json(\"1\")\n");
+    let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert_eq!(out.status.code(),Some(1));let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(j["error"]["code"],"backend.runtime_lowering_required");assert_eq!(j["error"]["line"],4);assert!(j["error"]["message"].as_str().unwrap().contains("result binding"));assert!(j["error"]["message"].as_str().unwrap().contains("`from_json`"));
+}
