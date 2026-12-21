@@ -135,3 +135,53 @@ fn inline_context_frontend_priority_and_capability_exclusion_remain_intact() {
     assert_eq!(json["error"]["code"], "backend.runtime_lowering_required"); assert!(json["error"]["line"].is_null());
     assert!(!json["error"]["message"].as_str().unwrap().contains("inline-map serialization"));
 }
+
+fn context_source(mapping: bool, stored: bool, used: bool, gap: usize, shift: usize) -> String {
+    let d = if mapping { "let x: {string: Value} = {\"a\": Int(1)}\n" } else { "let x: Value = Int(1)\n" };
+    let e = "to_json({\"b\": Int(2)})";
+    let body = if stored { format!("{d}let s: string = {e}\n{}", if used { "print s\n" } else { "print \"ok\"\n" }) }
+        else { format!("print {e}\n{}{d}", "\n".repeat(gap)) };
+    format!("{}import \"std/serdes.ax\"\n{body}", "\n".repeat(shift))
+}
+fn context_rejected(source: &str, line: usize, role: &str) {
+    let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), source, false); check(dir.path());
+    let out = build(dir.path()); assert_eq!(out.status.code(), Some(1)); assert!(out.stderr.is_empty());
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); assert_eq!(j["ok"], false);
+    assert!(j["binary"].is_null()); assert!(j["generated_rust"].is_null()); assert_eq!(j["error"]["code"], "backend.runtime_lowering_required");
+    assert_eq!(j["error"]["path"], dir.path().join("src/main.ax").display().to_string()); assert_eq!(j["error"]["line"], line); assert_eq!(j["error"]["column"], 1);
+    assert!(j["error"]["message"].as_str().unwrap().contains(role)); assert_eq!(j["error"]["repair"]["action"], "edit_source");
+    assert!(j["error"]["repair"]["edit"].as_str().unwrap().contains("retain rejection"));
+}
+#[test]
+fn json_context_after_output_reports_binding_not_prior_print_across_blank_lines() {
+    for mapping in [false, true] { for gap in [0, 5] { for shift in [0, 5] {
+        context_rejected(&context_source(mapping, false, false, gap, shift), 3 + gap + shift, "data binding after serialization output");
+    } } }
+}
+#[test]
+fn json_context_stored_output_reports_string_binding_not_later_print() {
+    for mapping in [false, true] { for used in [false, true] { for shift in [0, 5] {
+        context_rejected(&context_source(mapping, true, used, 0, shift), 3 + shift, "serialization string binding");
+    } } }
+}
+#[test]
+fn json_context_unprefixed_stored_output_integer_and_repeated_print_controls_compile() {
+    for body in ["let s: string = to_json({\"b\": Int(2)})\n", "let s: string = to_json({\"b\": Int(2)})\nprint s\n",
+        "let s: string = to_json({\"b\": Int(2)})\nprint \"ok\"\n", "print to_json({\"b\": Int(2)})\nlet n: int = 1\n",
+        "print to_json({\"b\": Int(2)})\nprint to_json({\"b\": Int(2)})\n", "print to_json({\"b\": Int(2), \"a\": Text(\"alpha\")})\n"] {
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &("import \"std/serdes.ax\"\n".to_string() + body), false); check(dir.path());
+        let out = build(dir.path()); assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); assert_eq!(j["ok"], true); assert!(j["generated_rust"].is_null());
+    }
+}
+#[test]
+fn json_context_unresolved_testing_import_rejects_without_new_speculative_location() {
+    for shift in [0, 5] { for e in ["to_json({\"b\": Int(2)})", "to_json({\"b\": Int(2), \"a\": Text(\"alpha\")})"] {
+        let source = format!("{}import \"std/serdes.ax\"\nimport \"std/testing.ax\"\nprint {e}\n", "\n".repeat(shift));
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false); check(dir.path());
+        let out = build(dir.path()); assert_eq!(out.status.code(), Some(1)); let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(j["error"]["code"], "backend.runtime_lowering_required");
+        assert!(!j["error"]["message"].as_str().unwrap().contains("data binding after serialization output"));
+        assert!(!j["error"]["message"].as_str().unwrap().contains("serialization string binding"));
+    } }
+}

@@ -249,3 +249,95 @@ fn inline_local_lookalike_and_prefix_dependent_literal_never_earn_context_hint()
     p.stmts.insert(0, Stmt::Let { name: "n".into(), ty: Type::Int, expr: int(2), span: point(1) });
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn after_output_fixture(mapping: bool, gap: usize, shift: usize) -> Program {
+    let mut p = inline_fixture(mapping, shift); p.stmts.swap(0, 1);
+    if let Stmt::Print { span, .. } = &mut p.stmts[0] { *span = point(2 + shift); }
+    if let Stmt::Let { span, .. } = &mut p.stmts[1] { *span = point(3 + gap + shift); }
+    p
+}
+fn stored_output_fixture(mapping: bool, used: bool, shift: usize) -> Program {
+    let mut p = inline_fixture(mapping, shift);
+    let Stmt::Print { expr, span } = p.stmts.pop().unwrap() else { unreachable!() };
+    p.stmts.push(Stmt::Let { name: "s".into(), ty: Type::String, expr, span });
+    p.stmts.push(Stmt::Print { expr: if used { Expr::VarRef { name: "s".into(), ty: Type::String } } else { text("ok") }, span: point(4 + shift) });
+    p
+}
+#[test]
+fn context_after_serialization_locates_data_binding_at_three_eight_or_shifted() {
+    for mapping in [false, true] { for gap in [0, 5] { for shift in [0, 5] {
+        let p = after_output_fixture(mapping, gap, shift); let before = serde_json::to_value(&p).unwrap();
+        let d = explain(&p).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax")); assert_eq!((d.line, d.column), (Some(3 + gap + shift), Some(1)));
+        assert!(d.message.contains("data binding after serialization output")); assert!(!d.message.contains("resolved_to_json"));
+        assert!(d.help.unwrap().contains("each accepted separately"));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source");
+        let edit = repair.edit.unwrap(); assert!(edit.contains("retain rejection")); assert!(edit.contains("earlier output"));
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    } } }
+}
+#[test]
+fn context_stored_serialization_locates_binding_not_later_print_even_if_unused() {
+    for mapping in [false, true] { for used in [false, true] { for shift in [0, 5] {
+        let p = stored_output_fixture(mapping, used, shift); let d = explain(&p).normalized_for_json();
+        assert_eq!((d.line, d.column), (Some(3 + shift), Some(1))); assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+        assert!(d.message.contains("serialization string binding")); assert!(d.help.unwrap().contains("not a later print"));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source"); assert!(repair.edit.unwrap().contains("stored string, later uses"));
+    } } }
+}
+#[test]
+fn context_integer_repeated_print_and_unprefixed_string_binding_controls_compile() {
+    let mut p = after_output_fixture(false, 0, 0);
+    p.stmts[1] = Stmt::Let { name: "n".into(), ty: Type::Int, expr: int(1), span: point(3) };
+    assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+    assert_eq!(explain(&p), runtime_lowering_required());
+    p.stmts[1] = p.stmts[0].clone();
+    assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+    assert_eq!(explain(&p), runtime_lowering_required());
+    for used in [false, true] {
+        let mut p = stored_output_fixture(false, used, 0); p.stmts.remove(0);
+        assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+        assert_eq!(explain(&p), runtime_lowering_required());
+    }
+}
+#[test]
+fn context_preserves_earlier_bound_map_result_locations_and_explicit_repairs() {
+    let mut p = fixture(0, "m"); p.stmts.extend(stored_output_fixture(false, true, 0).stmts);
+    let d = explain(&p); assert_eq!(d.line, Some(3)); assert!(d.message.contains("bound-map serialization print"));
+    let mut p = stored_output_fixture(false, true, 0); p.stmts.insert(0, imported_fixture(0).stmts.remove(0));
+    assert!(explain(&p).message.contains("from_json` result-match statement declined"));
+    let p = after_output_fixture(false, 0, 0); let c = CapabilityConfig::default();
+    let error = runtime_lowering_required().with_path("already.ax").with_span(9, 2);
+    assert_eq!(enrich(error.clone(), &p, &c, Path::new("/"), Path::new("/")), error);
+    let error = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+    let repair = error.repair.clone(); let d = enrich(error, &p, &c, Path::new("/"), Path::new("/"));
+    assert_eq!(d.line, Some(3)); assert_eq!(d.repair, repair);
+}
+#[test]
+fn context_capabilities_local_lookalikes_and_dependent_data_remain_excluded() {
+    let p = stored_output_fixture(false, true, 0);
+    for kind in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c = CapabilityConfig::default();
+        match kind.name() {
+            "fs" => c.fs = true, "fs:write" => c.fs_write = true, "net" => c.net = true, "process" => c.process = true,
+            "env" => c.env = true, "clock" => c.clock = true, "crypto" => c.crypto = true, "ffi" => c.ffi = true,
+            "async" => c.async_runtime = true, _ => unreachable!(),
+        }
+        assert_eq!(enrich(runtime_lowering_required(), &p, &c, Path::new("/"), Path::new("/")), runtime_lowering_required());
+    }
+    let mut p = p; p.functions[1].path = "user.ax".into(); assert_eq!(explain(&p), runtime_lowering_required());
+    let mut p = after_output_fixture(false, 0, 0);
+    if let Stmt::Let { expr: Expr::EnumVariant { payloads, .. }, .. } = &mut p.stmts[1] { payloads[0] = Expr::VarRef { name: "n".into(), ty: Type::Int }; }
+    p.stmts.insert(0, Stmt::Let { name: "n".into(), ty: Type::Int, expr: int(1), span: point(1) });
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
+#[test]
+fn unresolved_testing_helper_context_is_not_assigned_speculative_user_blame() {
+    let mut p = fixture(0, "m"); p.stmts = vec![Stmt::Print { expr: output(map()), span: point(3) }];
+    let mut helper = p.functions[0].clone(); helper.name = "resolved_assert_true".into(); helper.source_name = "assert_true".into();
+    helper.path = "<stdlib>/testing.ax".into(); helper.params = vec![crate::mir::Param { name: "value".into(), ty: Type::Bool }]; helper.return_ty = Type::Int;
+    helper.body = vec![Stmt::Return { expr: Expr::Call { name: "assert_case_eq".into(),
+        args: vec![text("assert_true"), Expr::VarRef { name: "value".into(), ty: Type::Bool }, Expr::Literal(LiteralValue::Bool(true))], ty: Type::Int }, span: point(2) }];
+    p.functions.push(helper); assert_eq!(explain(&p), runtime_lowering_required());
+}
