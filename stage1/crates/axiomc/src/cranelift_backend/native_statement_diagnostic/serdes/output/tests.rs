@@ -156,3 +156,96 @@ fn unknown_or_later_bindings_missing_spans_and_large_inputs_fail_closed() {
         assert_eq!(explain(&p), runtime_lowering_required(), "{kind}");
     }
 }
+
+fn inline_fixture(map_prefix: bool, shift: usize) -> Program {
+    let mut p = fixture(shift, "x");
+    let mut value = if let Expr::MapLiteral { entries, .. } = map() { entries[0].value.clone() } else { unreachable!() };
+    if let Expr::EnumVariant { payloads, .. } = &mut value { payloads[0] = int(1); }
+    let (ty, expr) = if map_prefix {
+        (map_type(), Expr::MapLiteral { entries: vec![crate::mir::MapEntry { key: text("a"), value }], ty: map_type() })
+    } else { (value_type(), value) };
+    p.stmts[0] = Stmt::Let { name: "x".into(), ty, expr, span: point(2 + shift) };
+    p.stmts[1] = Stmt::Print { expr: output(map()), span: point(3 + shift) };
+    p
+}
+#[test]
+fn contextual_inline_print_is_first_rejected_compilation_prefix() {
+    for mapping in [false, true] { for shift in [0, 5] {
+        let p = inline_fixture(mapping, shift); let before = serde_json::to_value(&p).unwrap();
+        assert!(allows_static_output_evaluation(&prefix(&p, &[], 1).unwrap(), &CapabilityConfig::default()));
+        let mut alone = p.clone(); alone.stmts.remove(0);
+        assert!(lower_i64_top_level_output_program(&alone, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+        let d = explain(&p).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax")); assert_eq!((d.line, d.column), (Some(3 + shift), Some(1)));
+        assert!(d.message.contains("resolved stdlib `to_json` inline-map serialization print"));
+        assert!(!d.message.contains("bound-map")); assert!(!d.message.contains("resolved_to_json"));
+        let help = d.help.unwrap(); assert!(help.contains("accepted in isolation")); assert!(help.contains("their combination is not accepted"));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source");
+        let edit = repair.edit.unwrap(); assert!(edit.contains("retain rejection")); assert!(edit.contains("preserving all bindings"));
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    } }
+}
+#[test]
+fn inline_supported_prefixes_and_literal_print_controls_still_compile() {
+    let int_map = Type::Map(Box::new(Type::String), Box::new(Type::Int));
+    let prefixes = [None,
+        Some(Stmt::Let { name: "n".into(), ty: Type::Int, expr: int(1), span: point(2) }),
+        Some(Stmt::Let { name: "s".into(), ty: Type::String, expr: text("before"), span: point(2) }),
+        Some(Stmt::Let { name: "m".into(), ty: int_map.clone(), expr: Expr::MapLiteral {
+            entries: vec![crate::mir::MapEntry { key: text("a"), value: int(1) }], ty: int_map }, span: point(2) }),
+        Some(Stmt::Print { expr: int(1), span: point(2) })];
+    for first in prefixes {
+        let mut p = inline_fixture(false, 0); p.stmts.remove(0);
+        if let Some(first) = first { p.stmts.insert(0, first); }
+        assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+        assert_eq!(explain(&p), runtime_lowering_required());
+    }
+    for mapping in [false, true] {
+        let mut p = inline_fixture(mapping, 0); p.stmts[1] = Stmt::Print { expr: text("ok"), span: point(3) };
+        assert!(allows_static_output_evaluation(&p, &CapabilityConfig::default())); assert_eq!(explain(&p), runtime_lowering_required());
+    }
+}
+#[test]
+fn inline_does_not_override_earlier_bound_map_or_result_failures() {
+    let mut p = fixture(0, "m"); p.stmts.push(Stmt::Print { expr: output(map()), span: point(4) });
+    let d = explain(&p).normalized_for_json(); assert_eq!(d.line, Some(3));
+    assert!(d.message.contains("bound-map serialization print")); assert!(!d.message.contains("inline-map"));
+    assert!(d.repair.unwrap().edit.unwrap().contains("native bound-map serialization support"));
+    let mut p = inline_fixture(false, 0); p.stmts.insert(0, imported_fixture(0).stmts.remove(0));
+    let d = explain(&p); assert!(d.message.contains("from_json` result-match statement declined"));
+    assert!(!d.message.contains("inline-map"));
+}
+#[test]
+fn inline_existing_metadata_repairs_and_all_capabilities_are_preserved() {
+    let p = inline_fixture(false, 0); let c = CapabilityConfig::default();
+    for error in [runtime_lowering_required().with_path("already.ax").with_span(9, 2),
+        Diagnostic::new("type", "existing failure").with_code("type.invalid").with_span(2, 1)] {
+        assert_eq!(enrich(error.clone(), &p, &c, Path::new("/"), Path::new("/")), error);
+    }
+    let error = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+    let repair = error.repair.clone(); let d = enrich(error, &p, &c, Path::new("/"), Path::new("/"));
+    assert_eq!(d.line, Some(3)); assert_eq!(d.repair, repair);
+    for kind in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c = CapabilityConfig::default();
+        match kind.name() {
+            "fs" => c.fs = true, "fs:write" => c.fs_write = true, "net" => c.net = true, "process" => c.process = true,
+            "env" => c.env = true, "clock" => c.clock = true, "crypto" => c.crypto = true, "ffi" => c.ffi = true,
+            "async" => c.async_runtime = true, _ => unreachable!(),
+        }
+        assert_eq!(enrich(runtime_lowering_required(), &p, &c, Path::new("/"), Path::new("/")), runtime_lowering_required());
+    }
+}
+#[test]
+fn inline_local_lookalike_and_prefix_dependent_literal_never_earn_context_hint() {
+    let mut p = inline_fixture(false, 0); p.functions[1].path = "user.ax".into();
+    p.functions[1].body = vec![Stmt::Return { expr: text("ok"), span: point(1) }];
+    assert!(allows_static_output_evaluation(&p, &CapabilityConfig::default())); assert_eq!(explain(&p), runtime_lowering_required());
+    let mut p = inline_fixture(false, 0);
+    if let Stmt::Print { expr: Expr::Call { args, .. }, .. } = &mut p.stmts[1]
+        && let Expr::MapLiteral { entries, .. } = &mut args[0]
+        && let Expr::EnumVariant { payloads, .. } = &mut entries[0].value
+    { payloads[0] = Expr::VarRef { name: "n".into(), ty: Type::Int }; }
+    p.stmts.insert(0, Stmt::Let { name: "n".into(), ty: Type::Int, expr: int(2), span: point(1) });
+    assert_eq!(explain(&p), runtime_lowering_required());
+}

@@ -84,3 +84,54 @@ fn enabled_capability_keeps_current_fail_closed_exclusion() {
     assert!(!json["error"]["message"].as_str().unwrap().contains("bound-map serialization print"));
     assert_eq!(json["error"]["repair"]["action"], "rerun_command");
 }
+
+fn inline_source(mapping: bool, shift: usize) -> String {
+    format!("{}import \"std/serdes.ax\"\n{}print to_json({{\"b\": Int(2)}})\n", "\n".repeat(shift),
+        if mapping { "let x: {string: Value} = {\"a\": Int(1)}\n" } else { "let x: Value = Int(1)\n" })
+}
+#[test]
+fn inline_context_original_and_shifted_cases_report_print_not_prefix() {
+    for mapping in [false, true] { for shift in [0, 5] {
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &inline_source(mapping, shift), false); check(dir.path());
+        let out = build(dir.path()); assert_eq!(out.status.code(), Some(1)); assert!(out.stderr.is_empty());
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["ok"], false); assert!(json["binary"].is_null()); assert!(json["generated_rust"].is_null());
+        assert_eq!(json["error"]["code"], "backend.runtime_lowering_required");
+        assert_eq!(json["error"]["path"], dir.path().join("src/main.ax").display().to_string());
+        assert_eq!(json["error"]["line"], 3 + shift); assert_eq!(json["error"]["column"], 1);
+        assert!(json["error"]["message"].as_str().unwrap().contains("resolved stdlib `to_json` inline-map serialization print"));
+        assert!(json["error"]["help"].as_str().unwrap().contains("accepted in isolation"));
+        assert_eq!(json["error"]["repair"]["action"], "edit_source");
+        assert!(json["error"]["repair"]["edit"].as_str().unwrap().contains("preserving all bindings"));
+    } }
+}
+#[test]
+fn inline_context_supported_prefixes_and_print_ok_controls_keep_compiling() {
+    let mut cases = Vec::new();
+    for prefix in ["", "let n: int = 1\n", "let s: string = \"before\"\n", "let m: {string: int} = {\"a\": 1}\n", "print 1\n"] {
+        cases.push(format!("import \"std/serdes.ax\"\n{prefix}print to_json({{\"b\": Int(2)}})\n"));
+    }
+    for mapping in [false, true] {
+        cases.push(inline_source(mapping, 0).replace("print to_json({\"b\": Int(2)})", "print \"ok\""));
+    }
+    for source in cases {
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false); check(dir.path());
+        let out = build(dir.path()); assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap(); assert_eq!(json["ok"], true);
+        assert!(json["generated_rust"].is_null());
+    }
+}
+#[test]
+fn inline_context_frontend_priority_and_capability_exclusion_remain_intact() {
+    let source = inline_source(false, 0).replace("let x:", "print Text(\"worker\")\nlet x:");
+    let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false);
+    let out = build(dir.path()); assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["error"]["code"], "type.invalid"); assert_eq!(json["error"]["line"], 2);
+    assert!(!json["error"]["message"].as_str().unwrap().contains("inline-map serialization"));
+    let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &inline_source(false, 0), true); check(dir.path());
+    let out = build(dir.path()); assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["error"]["code"], "backend.runtime_lowering_required"); assert!(json["error"]["line"].is_null());
+    assert!(!json["error"]["message"].as_str().unwrap().contains("inline-map serialization"));
+}
