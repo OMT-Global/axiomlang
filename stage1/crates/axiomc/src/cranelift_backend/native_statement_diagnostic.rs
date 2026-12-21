@@ -4,6 +4,7 @@ mod filesystem;
 mod stdio;
 mod logging;
 mod async_tasks;
+mod json_values;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -16,6 +17,7 @@ pub(super) fn enrich(
     let error = stdio::enrich(error, program, capabilities, package_root, fs_root);
     let error = logging::enrich(error, program, capabilities, package_root, fs_root);
     let error = async_tasks::enrich(error, program, capabilities, package_root, fs_root);
+    let error = json_values::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
