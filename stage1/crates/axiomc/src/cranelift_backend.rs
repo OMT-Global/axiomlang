@@ -44,6 +44,7 @@ mod host_cli;
 mod cranelift_unicode_scalars;
 use host_cli::lower_i64_top_level_runtime_stmts;
 mod compilation_mode;
+mod native_statement_diagnostic;
 mod owned_projections;
 mod static_output_purity;
 use owned_projections::{
@@ -414,6 +415,22 @@ fn i64_arithmetic_word(op: ArithmeticOp) -> &'static str {
 }
 
 pub fn compile_cranelift_hello_spike(
+    program: &Program,
+    capabilities: &CapabilityConfig,
+    package_root: &Path,
+    fs_root: &Path,
+    object_path: &Path,
+    binary_path: &Path,
+    target: Option<&str>,
+    debug: bool,
+) -> Result<CraneliftCompilationMode, Diagnostic> {
+    compile_cranelift_selected(program, capabilities, package_root, fs_root,
+        object_path, binary_path, target, debug).map_err(|error| {
+        native_statement_diagnostic::enrich(error, program, capabilities, package_root, fs_root)
+    })
+}
+
+fn compile_cranelift_selected(
     program: &Program,
     capabilities: &CapabilityConfig,
     package_root: &Path,
