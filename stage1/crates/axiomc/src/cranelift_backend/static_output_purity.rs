@@ -145,7 +145,7 @@ fn pure_function(
     pure
 }
 
-fn pure_intrinsic(name: &str) -> bool {
+pub(super) fn pure_intrinsic(name: &str) -> bool {
     matches!(
         name,
         "assert"

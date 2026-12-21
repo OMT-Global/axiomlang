@@ -45,6 +45,7 @@ mod cranelift_unicode_scalars;
 use host_cli::lower_i64_top_level_runtime_stmts;
 mod compilation_mode;
 mod native_statement_diagnostic;
+mod native_helper_failure;
 mod owned_projections;
 mod static_output_purity;
 use owned_projections::{
@@ -718,6 +719,16 @@ fn lower_i64_top_level_output_program(
     package_root: &Path,
     fs_root: &Path,
 ) -> Option<I64ExitProgram> {
+    lower_i64_top_level_output_program_with_helper_site(program, capabilities, package_root, fs_root, None)
+}
+
+fn lower_i64_top_level_output_program_with_helper_site(
+    program: &Program,
+    capabilities: &CapabilityConfig,
+    package_root: &Path,
+    fs_root: &Path,
+    mut failed_helper: Option<&mut Option<Function>>,
+) -> Option<I64ExitProgram> {
     if program.stmts.is_empty() {
         return None;
     }
@@ -852,7 +863,8 @@ fn lower_i64_top_level_output_program(
     let functions = helper_functions
         .iter()
         .map(|function| {
-            lower_i64_function(function, &helper_signatures, &static_bindings, &struct_defs)
+            native_helper_failure::record(function, failed_helper.as_deref_mut(),
+                lower_i64_function(function, &helper_signatures, &static_bindings, &struct_defs))
         })
         .collect::<Option<Vec<_>>>()?;
     let mut locals = Vec::new();

@@ -1,6 +1,7 @@
 //! Contextual serialization output diagnostics; no serialization or selection policy changes.
 use super::*;
 mod contexts;
+mod testing_import;
 
 fn serializer<'a>(expr: &Expr, program: &'a Program) -> Option<&'a Function> {
     let Expr::Call { name, args, ty: Type::String } = expr else { return None; };
@@ -45,6 +46,7 @@ pub(super) fn enrich(
     error: Diagnostic, program: &Program, capabilities: &CapabilityConfig,
     package_root: &Path, fs_root: &Path,
 ) -> Diagnostic {
+    let error = testing_import::enrich(error, program, capabilities, package_root, fs_root);
     let error = contexts::enrich(error, program, capabilities, package_root, fs_root);
     if error.code.as_deref() != Some("backend.runtime_lowering_required")
         || error.path.is_some() || error.line.is_some() || error.column.is_some()

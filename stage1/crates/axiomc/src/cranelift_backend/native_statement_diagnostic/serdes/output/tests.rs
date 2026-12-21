@@ -341,3 +341,85 @@ fn unresolved_testing_helper_context_is_not_assigned_speculative_user_blame() {
         args: vec![text("assert_true"), Expr::VarRef { name: "value".into(), ty: Type::Bool }, Expr::Literal(LiteralValue::Bool(true))], ty: Type::Int }, span: point(2) }];
     p.functions.push(helper); assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn recorded_testing_fixture(multiple: bool, shift: usize, reversed: bool) -> (Program, Function) {
+    let mut p = fixture(0, "m"); let mut literal = map();
+    if multiple && let Expr::MapLiteral { entries, .. } = &mut literal {
+        entries.push(crate::mir::MapEntry { key: text("a"), value: Expr::EnumVariant {
+            enum_name: "std_serdes_Value".into(), variant: "Text".into(), field_names: Vec::new(), payloads: vec![text("alpha")], ty: value_type() } });
+    }
+    p.stmts = vec![Stmt::Print { expr: output(literal), span: point(3 + shift) }];
+    let mut helper = p.functions[0].clone(); helper.name = "std_testing_assert_true".into(); helper.source_name = "assert_true".into();
+    helper.path = "<stdlib>/testing.ax".into(); helper.line = 1; helper.column = 1;
+    helper.params = vec![crate::mir::Param { name: "value".into(), ty: Type::Bool }]; helper.return_ty = Type::Int;
+    helper.body = vec![Stmt::Return { expr: Expr::Call { name: "assert_case_eq".into(),
+        args: vec![text("assert_true"), Expr::VarRef { name: "value".into(), ty: Type::Bool },
+            Expr::Literal(LiteralValue::Bool(true)), int(2), int(8)], ty: Type::Int }, span: point(2) }];
+    if reversed { p.functions.insert(0, helper.clone()); } else { p.functions.push(helper.clone()); }
+    (p, helper)
+}
+fn testing_decision(p: &Program, helper: &Function, without: bool) -> Diagnostic {
+    testing_import::enrich_failure(runtime_lowering_required(), p, &CapabilityConfig::default(), helper, without)
+}
+#[test]
+fn recorded_testing_failure_and_unknown_serializer_cause_use_library_declaration() {
+    for multiple in [false, true] { for shift in [0,5] { for reversed in [false,true] {
+        let (p, helper) = recorded_testing_fixture(multiple, shift, reversed); let before = serde_json::to_value(&p).unwrap();
+        let d = testing_decision(&p, &helper, true).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("<stdlib>/testing.ax")); assert_eq!((d.line,d.column),(Some(1),Some(1)));
+        assert!(d.message.contains("native helper `assert_true`")); assert!(d.message.contains("before user statement lowering"));
+        assert!(d.message.contains("unknown intrinsic `json_serdes_to_json`")); assert!(d.message.contains("resolved stdlib `to_json`"));
+        assert!(d.help.unwrap().contains("recorded native helper declaration"));
+        let r = d.repair.unwrap(); assert_eq!(r.action,"edit_source"); assert!(r.edit.unwrap().contains("testing import/assertions"));
+        assert_eq!(serde_json::to_value(&p).unwrap(),before);
+    } } }
+}
+#[test]
+fn testing_decision_requires_real_evidence_genuine_hir_and_native_counterfactual() {
+    let (p, helper) = recorded_testing_fixture(false,0,false);
+    assert_eq!(testing_decision(&p,&helper,false),runtime_lowering_required());
+    for kind in 0..5 {
+        let mut p=p.clone(); let mut h=helper.clone();
+        match kind {
+            0 => h.path="user.ax".into(),
+            1 => if let Stmt::Return { expr: Expr::Call { args,.. },.. }=&mut h.body[0] {args.truncate(3);},
+            2 => h.line=0,
+            3 => h.source_name="local_assert_true".into(),
+            4 => {p.functions.retain(|f|f.name!=h.name);},
+            _=>unreachable!(),
+        }
+        if kind!=4 { *p.functions.iter_mut().find(|f|f.name==helper.name).unwrap()=h.clone(); }
+        assert_eq!(testing_decision(&p,&h,true),runtime_lowering_required(),"{kind}");
+    }
+}
+#[test]
+fn testing_decision_does_not_override_arithmetic_purity_or_known_intrinsics() {
+    let (mut p,helper)=recorded_testing_fixture(false,0,false);
+    p.stmts=vec![Stmt::Print {expr:Expr::BinaryAdd {lhs:Box::new(int(1)),rhs:Box::new(int(2)),op:ArithmeticOp::Add,ty:Type::Int},span:point(3)}];
+    assert!(allows_static_output_evaluation(&p,&CapabilityConfig::default()));
+    assert_eq!(testing_decision(&p,&helper,true),runtime_lowering_required());
+    let (mut p,helper)=recorded_testing_fixture(false,0,false);
+    if let Stmt::Return {expr:Expr::Call{name,..},..}=&mut p.functions[1].body[0] {*name="json_stringify_string".into();}
+    assert_eq!(testing_decision(&p,&helper,true),runtime_lowering_required());
+}
+#[test]
+fn testing_decision_preserves_existing_repairs_locations_and_capabilities() {
+    let (p,helper)=recorded_testing_fixture(false,0,false); let c=CapabilityConfig::default();
+    let error=runtime_lowering_required().with_path("prior.ax").with_span(7,2);
+    assert_eq!(testing_import::enrich_failure(error.clone(),&p,&c,&helper,true),error);
+    let error=runtime_lowering_required().with_repair("run_command",None::<String>,Some("axiomc doctor")); let r=error.repair.clone();
+    assert_eq!(testing_import::enrich_failure(error,&p,&c,&helper,true).repair,r);
+    for kind in crate::manifest::KNOWN_CAPABILITIES {
+        let mut c=CapabilityConfig::default();
+        match kind.name(){"fs"=>c.fs=true,"fs:write"=>c.fs_write=true,"net"=>c.net=true,"process"=>c.process=true,"env"=>c.env=true,"clock"=>c.clock=true,"crypto"=>c.crypto=true,"ffi"=>c.ffi=true,"async"=>c.async_runtime=true,_=>unreachable!()}
+        assert_eq!(testing_import::enrich_failure(runtime_lowering_required(),&p,&c,&helper,true),runtime_lowering_required());
+    }
+}
+#[test]
+fn testing_decision_uses_recorded_metadata_not_user_shift_or_hardcoded_location() {
+    let (mut p,mut helper)=recorded_testing_fixture(false,5,false); helper.line=9;helper.column=3;
+    if let Stmt::Return {expr:Expr::Call{args,..},span}=&mut helper.body[0] {*span=point(10);args[3]=int(10);}
+    *p.functions.iter_mut().find(|f|f.name==helper.name).unwrap()=helper.clone();
+    let d=testing_decision(&p,&helper,true);assert_eq!((d.line,d.column),(Some(9),Some(3)));assert_eq!(d.path.as_deref(),Some("<stdlib>/testing.ax"));
+}

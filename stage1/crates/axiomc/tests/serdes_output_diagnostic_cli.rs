@@ -185,3 +185,27 @@ fn json_context_unresolved_testing_import_rejects_without_new_speculative_locati
         assert!(!j["error"]["message"].as_str().unwrap().contains("serialization string binding"));
     } }
 }
+
+#[test]
+fn testing_import_recorded_helper_and_purity_causes_have_grounded_library_location() {
+    for shift in [0,5] {for reversed in [false,true] {for e in ["to_json({\"b\": Int(2)})","to_json({\"b\": Int(2), \"a\": Text(\"alpha\")})"] {
+        let imports=if reversed {"import \"std/testing.ax\"\nimport \"std/serdes.ax\"\n"}else{"import \"std/serdes.ax\"\nimport \"std/testing.ax\"\n"};
+        let s=format!("{}{imports}print {e}\n","\n".repeat(shift));let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&s,false);check(dir.path());
+        let out=build(dir.path());assert_eq!(out.status.code(),Some(1));assert!(out.stderr.is_empty());
+        let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["error"]["code"],"backend.runtime_lowering_required");
+        assert_eq!(j["error"]["path"],"<stdlib>/testing.ax");assert_eq!(j["error"]["line"],1);assert_eq!(j["error"]["column"],1);
+        let msg=j["error"]["message"].as_str().unwrap();assert!(msg.contains("native helper `assert_true`"));assert!(msg.contains("unknown intrinsic `json_serdes_to_json`"));
+        assert_eq!(j["error"]["repair"]["action"],"edit_source");assert!(j["error"]["repair"]["edit"].as_str().unwrap().contains("preserving the testing import/assertions"));
+        assert!(j["binary"].is_null());assert!(j["generated_rust"].is_null());
+    }}}
+}
+#[test]
+fn testing_import_arithmetic_other_import_and_local_helper_controls_compile() {
+    for s in ["import \"std/testing.ax\"\nprint 1 + 2\n","import \"std/io.ax\"\nprint to_json({\"b\": Int(2)})\n",
+        "fn assert_true(value: bool): int {\nreturn 1\n}\nprint assert_true(true)\n",
+        "print 1 + 2\n","print 1\n","print \"ok\"\n"] {
+        let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&("import \"std/serdes.ax\"\n".to_string()+s),false);check(dir.path());
+        let out=build(dir.path());assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stdout));
+        let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(j["ok"],true);assert!(j["generated_rust"].is_null());
+    }
+}
