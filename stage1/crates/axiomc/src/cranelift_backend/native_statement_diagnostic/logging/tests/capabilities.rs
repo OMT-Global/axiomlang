@@ -134,3 +134,87 @@ fn no_capabilities_retains_existing_minimal_binding_guidance() {
     assert!(help.contains("logging effect and returned count/status"));
     assert_eq!(d.repair.unwrap().action, "edit_source");
 }
+
+fn event_only(shift: usize) -> Program {
+    let mut p = fixture(0);
+    p.stmts = vec![Stmt::Print { expr: call("log_event", vec![s("info"), s("started"), s("{}")], Type::String),
+        span: point(3 + shift) }];
+    p
+}
+#[test]
+fn printed_event_without_info_attrs_is_located_for_each_enabled_capability() {
+    for kind in KNOWN_CAPABILITIES {
+        let p = event_only(0); let c = enabled(kind);
+        let before = serde_json::to_value((&p, &c)).unwrap();
+        assert!(!allows_static_output_evaluation(&p, &c));
+        assert!(lower_i64_top_level_output_program(&p, &c, Path::new("/"), Path::new("/")).is_none());
+        let d = diagnose(&p, &c).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+        assert_eq!((d.line, d.column), (Some(3), Some(1)), "{}", kind.name());
+        assert!(d.message.contains("printed stdlib `event` data requires native runtime support"));
+        assert!(!d.message.contains("bound stdlib `info_attrs`"));
+        let help = d.help.unwrap(); assert!(help.contains("formatted event data and emitted output"));
+        assert!(help.contains(&format!("enabled capabilities [{}]", kind.name())));
+        assert!(help.contains("Keep capability safeguards enabled"));
+        assert!(help.contains("not evidence of an exercised capability operation"));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source");
+        assert!(repair.edit.unwrap().contains("formatted event data and emitted output"));
+        assert_eq!(serde_json::to_value((&p, &c)).unwrap(), before);
+    }
+}
+#[test]
+fn shifted_event_uses_containing_print_span() {
+    let d = diagnose(&event_only(2), &enabled(CapabilityKind::Clock));
+    assert_eq!((d.line, d.column), (Some(5), Some(1)));
+}
+#[test]
+fn earlier_failure_and_existing_mixed_event_case_keep_priority() {
+    let event = event_only(0); let mut p = array_fixture(0, true); p.functions = event.functions;
+    p.stmts.extend(event.stmts);
+    let c = enabled(CapabilityKind::Clock);
+    let d = diagnose(&p, &c).normalized_for_json();
+    assert_eq!((d.line, d.column), (Some(5), Some(1)));
+    assert!(d.message.contains("first declined native statement: assignment"));
+    assert!(!d.message.contains("printed stdlib `event`"));
+    let d = diagnose(&fixture(0), &c).normalized_for_json();
+    assert_eq!((d.line, d.column), (Some(4), Some(1)));
+    assert!(!d.message.contains("printed stdlib `event`"));
+    assert!(!d.message.contains("bound stdlib `info_attrs`"));
+}
+#[test]
+fn event_no_capability_and_native_controls_do_not_acquire_spurious_errors() {
+    let p = event_only(0);
+    assert!(allows_static_output_evaluation(&p, &CapabilityConfig::default()));
+    assert_eq!(diagnose(&p, &CapabilityConfig::default()), runtime_lowering_required());
+    let mut p = p; p.stmts = vec![Stmt::Print { expr: int(41), span: point(3) }];
+    let c = enabled(CapabilityKind::Clock);
+    assert!(lower_i64_top_level_output_program(&p, &c, Path::new("/"), Path::new("/")).is_some());
+    assert_eq!(diagnose(&p, &c), runtime_lowering_required());
+}
+#[test]
+fn event_lookalikes_unknown_arguments_and_missing_spans_are_not_guessed() {
+    let c = enabled(CapabilityKind::Clock);
+    let mut p = event_only(0); p.functions.iter_mut().find(|f| f.source_name == "event").unwrap().path = "user.ax".into();
+    assert_eq!(diagnose(&p, &c), runtime_lowering_required());
+    let mut p = event_only(0);
+    if let Stmt::Print { expr: Expr::Call { args, .. }, .. } = &mut p.stmts[0] {
+        args[1] = call("io_read_to_string", Vec::new(), Type::String);
+    }
+    assert_eq!(diagnose(&p, &c), runtime_lowering_required());
+    let mut p = event_only(0); if let Stmt::Print { span, .. } = &mut p.stmts[0] {
+        *span = crate::mir::SourceSpan { line: 0, column: 0 };
+    }
+    assert_eq!(diagnose(&p, &c), runtime_lowering_required());
+}
+#[test]
+fn event_existing_location_repair_and_other_code_remain_unchanged() {
+    let p = event_only(0); let c = enabled(CapabilityKind::Clock);
+    let d = runtime_lowering_required().with_path("already.ax").with_span(2, 1);
+    assert_eq!(super::super::enrich(d.clone(), &p, &c, Path::new("/"), Path::new("/")), d);
+    let d = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+    let repair = d.repair.clone();
+    assert_eq!(super::super::enrich(d, &p, &c, Path::new("/"), Path::new("/")).repair, repair);
+    let d = Diagnostic::new("build", "other failure").with_code("test.other");
+    assert_eq!(super::super::enrich(d.clone(), &p, &c, Path::new("/"), Path::new("/")), d);
+}

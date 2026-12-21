@@ -11,6 +11,12 @@ fn info_binding(stmt: &Stmt, program: &Program) -> bool {
     };
     args.len() == 2 && wrapper(expr, program, &["info_attrs"]).is_some()
 }
+fn event_print(stmt: &Stmt, program: &Program) -> bool {
+    let Stmt::Print { expr: expr @ Expr::Call { args, ty: Type::String, .. }, .. } = stmt else {
+        return false;
+    };
+    args.len() == 3 && wrapper(expr, program, &["event"]).is_some()
+}
 fn data_expr(expr: &Expr, program: &Program, budget: &mut usize) -> bool {
     if let Expr::Call { args, .. } = expr {
         spend(budget) && wrapper(expr, program,
@@ -38,12 +44,14 @@ pub(super) fn enrich(
     error: Diagnostic, program: &Program, capabilities: &CapabilityConfig,
     package_root: &Path, fs_root: &Path,
 ) -> Diagnostic {
+    let has_info = program.stmts.iter().any(|stmt| info_binding(stmt, program));
     if error.code.as_deref() != Some("backend.runtime_lowering_required")
         || error.path.is_some() || error.line.is_some() || error.column.is_some()
         || program.path.is_empty() || !program.statics.is_empty()
         || !program.functions.iter().all(|f| ["field_string", "field_int", "field_bool", "fields2", "fields3",
             "event", "debug", "info", "warn", "error", "info_attrs"].iter().any(|n| is_i64_std_log_wrapper(f, n)))
-        || !program.stmts.iter().any(|stmt| info_binding(stmt, program))
+        || (!has_info && (!crate::manifest::KNOWN_CAPABILITIES.iter().any(|kind| capabilities.enabled(*kind))
+            || !program.stmts.iter().any(|stmt| event_print(stmt, program))))
         || !admitted(&program.stmts, program, &mut 256)
     { return error; }
     let Some(site) = locate(program, &program.stmts, &mut Vec::new(), &mut 64, &mut |probe| {
@@ -74,6 +82,21 @@ pub(super) fn enrich(
                 "only to a supported native form preserving its logging effect and returned value; otherwise ",
                 "retain the rejection and request native lowering for this form. Do not substitute a constant, ",
                 "evaluate logging at compile time, or broaden permissions."
+            )), None::<String>);
+        }
+    }
+    if !has_info && event_print(site.stmt, program) {
+        error.message.push_str("; printed stdlib `event` data requires native runtime support");
+        error.help = Some(concat!(
+            "event formats data; this printed result needs native value/output lowering. Preserve the ",
+            "formatted event data and emitted output. No logging effect is inferred from event formatting; ",
+            "location is the containing print, not a call token; evaluator fallback remains forbidden"
+        ).into());
+        if error.repair.is_none() {
+            error = error.with_repair("edit_source", Some(concat!(
+                "Refactor the printed event only to a supported native form preserving the formatted event data and emitted output; ",
+                "otherwise retain rejection and request native event-value/output lowering. Do not remove capability safeguards, ",
+                "substitute constant output as an equivalent fix, or evaluate capability-bearing code at compile time."
             )), None::<String>);
         }
     }
