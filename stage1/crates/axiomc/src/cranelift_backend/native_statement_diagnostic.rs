@@ -45,6 +45,12 @@ fn safe_expr(expr: &Expr, budget: &mut usize) -> bool {
     if !spend(budget) { return false; }
     match expr {
         Expr::Literal(LiteralValue::Int(_) | LiteralValue::Bool(_)) | Expr::VarRef { .. } => true,
+        Expr::Literal(LiteralValue::String(value)) => {
+            // Charge literal UTF-8 bytes as well as nodes; probes stay bounded.
+            let Some(remaining) = budget.checked_sub(value.len()) else { return false; };
+            *budget = remaining;
+            true
+        }
         Expr::BinaryAdd { lhs, rhs, .. } | Expr::BinaryCompare { lhs, rhs, .. } =>
             safe_expr(lhs, budget) && safe_expr(rhs, budget),
         Expr::ArrayLiteral { elements, .. } => elements.iter().all(|e| safe_expr(e, budget)),

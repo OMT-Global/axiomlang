@@ -109,3 +109,77 @@ fn helper_programs_remain_owned_by_the_existing_recursion_path() {
     });
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn string_loop(shift: usize, concatenate: bool) -> Program {
+    let string = |value: &str| Expr::Literal(LiteralValue::String(value.into()));
+    let text = || Expr::VarRef { name: "s".into(), ty: Type::String };
+    let rhs = if concatenate {
+        Expr::BinaryAdd { lhs: Box::new(text()), rhs: Box::new(string("a")),
+            op: ArithmeticOp::Add, ty: Type::String }
+    } else { string("a") };
+    Program {
+        path: "src/main.ax".into(), functions: Vec::new(), statics: Vec::new(),
+        structs: Vec::new(), enums: Vec::new(),
+        stmts: vec![
+            Stmt::Let { name: "i".into(), ty: Type::Int, expr: int(0), span: point(1 + shift) },
+            Stmt::Let { name: "s".into(), ty: Type::String, expr: string(""), span: point(2 + shift) },
+            Stmt::While { cond: Expr::BinaryCompare {
+                lhs: Box::new(var("i")), rhs: Box::new(int(3)), op: CompareOp::Lt, ty: Type::Bool,
+            }, body: vec![
+                Stmt::Assign { target: text(), expr: rhs, span: point(4 + shift) },
+                Stmt::Assign { target: var("i"), expr: add(var("i"), int(1)), span: point(5 + shift) },
+            ], span: point(3 + shift) },
+            Stmt::Print { expr: text(), span: point(7 + shift) },
+        ],
+    }
+}
+
+#[test]
+fn string_assignment_variants_report_the_declined_statement_not_a_cause() {
+    for concatenate in [false, true] {
+        let p = string_loop(0, concatenate);
+        let before = serde_json::to_value(&p).unwrap();
+        let d = explain(&p);
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+        assert_eq!((d.line, d.column), (Some(4), Some(1)));
+        assert!(d.message.contains("first declined native statement: assignment"));
+        assert!(!d.message.contains("string concatenation"));
+        assert!(d.help.unwrap().contains("not an expression token"));
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    }
+}
+
+#[test]
+fn string_assignment_locations_follow_shifted_statement_spans() {
+    for concatenate in [false, true] {
+        let d = explain(&string_loop(5, concatenate));
+        assert_eq!((d.line, d.column), (Some(9), Some(1)));
+    }
+}
+
+#[test]
+fn unchanged_string_across_loop_keeps_native_support() {
+    let mut p = string_loop(0, false);
+    if let Stmt::While { body, .. } = &mut p.stmts[2] { body.remove(0); }
+    assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
+
+#[test]
+fn literal_string_inspection_charges_utf8_bytes_to_existing_budget() {
+    let literal = |count| Expr::Literal(LiteralValue::String("é".repeat(count)));
+    let mut budget = 256;
+    assert!(safe_expr(&literal(127), &mut budget));
+    assert_eq!(budget, 1); // One node and 254 bytes, not 127 characters.
+    assert!(!safe_expr(&literal(128), &mut 256));
+}
+
+#[test]
+fn oversized_string_keeps_the_generic_error_without_unbounded_probing() {
+    let mut p = string_loop(0, true);
+    if let Stmt::Let { expr, .. } = &mut p.stmts[1] {
+        *expr = Expr::Literal(LiteralValue::String("a".repeat(256)));
+    }
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
