@@ -41,7 +41,6 @@ pub(super) fn enrich(
     if error.code.as_deref() != Some("backend.runtime_lowering_required")
         || error.path.is_some() || error.line.is_some() || error.column.is_some()
         || program.path.is_empty() || !program.statics.is_empty()
-        || crate::manifest::KNOWN_CAPABILITIES.iter().any(|kind| capabilities.enabled(*kind))
         || !program.functions.iter().all(|f| ["field_string", "field_int", "field_bool", "fields2", "fields3",
             "event", "debug", "info", "warn", "error", "info_attrs"].iter().any(|n| is_i64_std_log_wrapper(f, n)))
         || !program.stmts.iter().any(|stmt| info_binding(stmt, program))
@@ -53,9 +52,13 @@ pub(super) fn enrich(
             || lower_i64_top_level_output_program(probe, capabilities, package_root, fs_root).is_some()
     }) else { return error; };
     if site.span.line == 0 || site.span.column == 0 { return error; }
+    let enabled = crate::manifest::KNOWN_CAPABILITIES.iter().copied()
+        .filter(|kind| capabilities.enabled(*kind)).map(|kind| kind.name()).collect::<Vec<_>>();
+    let preserve_repair = error.repair.is_some();
     let logging = info_binding(site.stmt, program);
     let mut error = error.with_path(&program.path).with_span(site.span.line, site.span.column);
-    error.message.push_str(&format!("; first declined compilation statement: {}", site.kind));
+    let selection = if enabled.is_empty() { "compilation" } else { "native" };
+    error.message.push_str(&format!("; first declined {selection} statement: {}", site.kind));
     error.help = Some("neither native lowering nor existing permitted static-output selection accepts this statement; location is the containing statement; evaluator fallback remains forbidden".into());
     if logging {
         error.message.push_str("; bound stdlib `info_attrs` logging call requires native runtime support");
@@ -72,6 +75,21 @@ pub(super) fn enrich(
                 "retain the rejection and request native lowering for this form. Do not substitute a constant, ",
                 "evaluate logging at compile time, or broaden permissions."
             )), None::<String>);
+        }
+    }
+    if !enabled.is_empty() {
+        // The unchanged selection predicate rejects enabled capabilities before
+        // evaluating any statement. Do not attribute a capability effect to the site.
+        let guidance = format!(
+            "enabled capabilities [{}] block static-output selection. Keep capability safeguards enabled; \
+             preserve program effects and returned value in a supported native form, or retain rejection and \
+             request native lowering. This native decline is not evidence of an exercised capability operation.",
+            enabled.join(", ")
+        );
+        if let Some(help) = &mut error.help { help.push(' '); help.push_str(&guidance); }
+        if !preserve_repair {
+            let edit = error.repair.take().and_then(|repair| repair.edit).unwrap_or_default();
+            error = error.with_repair("edit_source", Some(format!("{edit} {guidance}").trim().to_string()), None::<String>);
         }
     }
     error

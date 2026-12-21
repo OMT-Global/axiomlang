@@ -146,3 +146,5 @@ fn existing_locations_repairs_and_budget_exclusions_remain_unchanged() {
     if let Stmt::Let { expr: Expr::Call { args, .. }, .. } = &mut p.stmts[3] { args[0] = s(&"x".repeat(256)); }
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+mod capabilities;
