@@ -1,5 +1,6 @@
 //! Bounded failure-only probes through the real native statement lowerer.
 use super::*;
+mod filesystem;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -8,6 +9,7 @@ pub(super) fn enrich(
     package_root: &Path,
     fs_root: &Path,
 ) -> Diagnostic {
+    let error = filesystem::enrich(error, program, capabilities);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
