@@ -1,6 +1,7 @@
 //! Bounded failure-only probes through the real native statement lowerer.
 use super::*;
 mod filesystem;
+mod stdio;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -10,6 +11,7 @@ pub(super) fn enrich(
     fs_root: &Path,
 ) -> Diagnostic {
     let error = filesystem::enrich(error, program, capabilities);
+    let error = stdio::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
@@ -27,7 +29,20 @@ pub(super) fn enrich(
     let site = locate(program, &program.stmts, &mut Vec::new(), &mut probes, &mut |probe| {
         lower_i64_top_level_output_program(probe, capabilities, package_root, fs_root).is_some()
     });
-    let Some((span, kind)) = site else { return error; };
+    let Some(site) = site else { return error; };
+    at_site(error, program, site)
+}
+
+// Keep the original statement identity: matching spans alone cannot identify
+// an operation when generated statements share provenance.
+struct Site<'a> {
+    stmt: &'a Stmt,
+    span: crate::mir::SourceSpan,
+    kind: &'static str,
+}
+
+fn at_site(error: Diagnostic, program: &Program, site: Site<'_>) -> Diagnostic {
+    let Site { span, kind, .. } = site;
     if span.line == 0 || span.column == 0 {
         return error;
     }
@@ -87,13 +102,13 @@ fn prefix(program: &Program, path: &[usize], count: usize) -> Option<Program> {
     Some(probe)
 }
 
-fn locate(
+fn locate<'a>(
     program: &Program,
-    stmts: &[Stmt],
+    stmts: &'a [Stmt],
     path: &mut Vec<usize>,
     budget: &mut usize,
     lower: &mut impl FnMut(&Program) -> bool,
-) -> Option<(crate::mir::SourceSpan, &'static str)> {
+) -> Option<Site<'a>> {
     for (index, stmt) in stmts.iter().enumerate() {
         if !spend(budget) { return None; }
         if lower(&prefix(program, path, index + 1)?) { continue; }
@@ -104,7 +119,7 @@ fn locate(
                 let empty_lowers = lower(&prefix(program, path, 0)?);
                 let site = if empty_lowers {
                     locate(program, body, path, budget, lower)
-                } else { Some((*span, "while")) };
+                } else { Some(Site { stmt, span: *span, kind: "while" }) };
                 path.pop();
                 return site;
             }
@@ -113,7 +128,7 @@ fn locate(
             Stmt::Print { span, .. } => (*span, "print"),
             _ => return None,
         };
-        return Some((span, kind));
+        return Some(Site { stmt, span, kind });
     }
     None
 }
