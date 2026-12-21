@@ -92,3 +92,75 @@ fn enabled_capability_retains_its_existing_fail_closed_exclusion() {
     assert!(!json["error"]["message"].as_str().unwrap().contains("resolved stdlib `from_json`"));
     assert_eq!(json["error"]["repair"]["action"], "rerun_command");
 }
+
+fn bound_source(followed: bool) -> String {
+    let mut source = "import \"std/serdes.ax\"\n\nlet parsed: Result<Value, ParseError> = from_json(\"1\")\n".to_string();
+    if followed { source.push_str(&SOURCE.lines().skip(2).collect::<Vec<_>>().join("\n")
+        .replace("match from_json(\"1\")", "match parsed")); source.push('\n'); }
+    source
+}
+fn named_source() -> String {
+    SOURCE.replace("match from_json(\"1\")", "let input: string = \"1\"\nmatch from_json(input)")
+}
+fn bind_rejected(source: &str, line: usize, binding: bool) {
+    let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), source, false);
+    let check = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+        .args(["check", dir.path().to_str().unwrap(), "--json"]).output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stdout));
+    let out = build(dir.path()); assert_eq!(out.status.code(), Some(1)); assert!(out.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false); assert!(json["binary"].is_null()); assert!(json["generated_rust"].is_null());
+    assert_eq!(json["error"]["code"], "backend.runtime_lowering_required");
+    assert_eq!(json["error"]["path"], dir.path().join("src/main.ax").display().to_string());
+    assert_eq!(json["error"]["line"], line); assert_eq!(json["error"]["column"], 1);
+    let role = if binding { "result binding" } else { "result-match statement" };
+    assert!(json["error"]["message"].as_str().unwrap().contains(&format!("resolved stdlib `from_json` {role} declined")));
+    assert_eq!(json["error"]["repair"]["action"], "edit_source");
+    assert!(json["error"]["repair"]["edit"].as_str().unwrap().contains("retain rejection"));
+    if binding { assert!(json["error"]["help"].as_str().unwrap().contains("stored result")); }
+}
+#[test]
+fn bound_results_alone_or_before_match_use_binding_at_three_or_eight() {
+    for followed in [false, true] { for shift in [0, 5] {
+        bind_rejected(&("\n".repeat(shift) + &bound_source(followed)), 3 + shift, true);
+    } }
+    let source = bound_source(false).replace("let parsed:",
+        "let ready: Result<Value, ParseError> = Ok(Int(1))\nlet parsed:");
+    bind_rejected(&source, 4, true);
+}
+#[test]
+fn named_input_matches_use_four_or_nine_and_not_declaration_or_spelling() {
+    for shift in [0, 5] {
+        bind_rejected(&("\n".repeat(shift) + &named_source()), 4 + shift, false);
+    }
+    bind_rejected(&named_source().replace("input", "source_text"), 4, false);
+}
+#[test]
+fn earlier_failures_precede_new_binding_and_named_input_forms() {
+    let earlier = "let xs: [int] = [5, 6, 7]\nlet i: int = 0\nlet t: int = 0\nwhile i < 3 {\n    t = t + xs[i]\n    i = i + 1\n}\n";
+    for source in [bound_source(true), named_source()] {
+        rejected(&source.replacen("\n\n", &("\n\n".to_string() + earlier), 1), 7, false);
+    }
+}
+#[test]
+fn typed_ok_int_constructor_and_its_match_remain_accepted() {
+    for followed in [false, true] {
+        let source = bound_source(followed).replace("from_json(\"1\")", "Ok(Int(1))");
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, false);
+        let out = build(dir.path()); assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["ok"], true); assert!(json["generated_rust"].is_null());
+        assert_eq!(json["lowering"]["execution_mode"], "bounded_static_output");
+    }
+}
+#[test]
+fn new_forms_keep_enabled_capability_exclusion() {
+    for source in [bound_source(true), named_source()] {
+        let dir = tempfile::tempdir().unwrap(); fixture(dir.path(), &source, true);
+        let out = build(dir.path()); assert_eq!(out.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["error"]["code"], "backend.runtime_lowering_required");
+        assert!(json["error"]["path"].is_null()); assert!(json["error"]["line"].is_null());
+        assert_eq!(json["error"]["repair"]["action"], "rerun_command");
+    }
+}

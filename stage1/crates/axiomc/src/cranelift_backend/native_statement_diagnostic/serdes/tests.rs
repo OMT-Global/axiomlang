@@ -127,3 +127,104 @@ fn accepted_import_and_pure_data_or_local_scalar_controls_are_not_blame_shifted(
     assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_some());
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn bound_fixture(shift: usize, followed_by_match: bool) -> Program {
+    let mut p = fixture(shift);
+    let Stmt::Match { expr, arms, .. } = p.stmts.remove(0) else { unreachable!() };
+    p.stmts = vec![Stmt::Let { name: "parsed".into(), ty: result_type(), expr, span: point(3 + shift) }];
+    if followed_by_match { p.stmts.push(Stmt::Match { expr: Expr::VarRef { name: "parsed".into(), ty: result_type() },
+        arms, span: point(4 + shift) }); }
+    p
+}
+fn named_fixture(shift: usize, name: &str) -> Program {
+    let mut p = fixture(shift);
+    if let Stmt::Match { expr: Expr::Call { args, .. }, span, .. } = &mut p.stmts[0] {
+        args[0] = Expr::VarRef { name: name.into(), ty: Type::String }; *span = point(4 + shift);
+    }
+    p.stmts.insert(0, Stmt::Let { name: name.into(), ty: Type::String, expr: text("1"), span: point(3 + shift) });
+    p
+}
+fn typed_ok() -> Expr {
+    Expr::EnumVariant { enum_name: "Result".into(), variant: "Ok".into(), field_names: Vec::new(),
+        payloads: vec![variant("Int", int(1))], ty: result_type() }
+}
+#[test]
+fn bound_result_is_first_declined_statement_alone_or_before_its_match() {
+    for shift in [0, 5] { for followed in [false, true] {
+        let p = bound_fixture(shift, followed); let before = serde_json::to_value(&p).unwrap();
+        let d = explain(&p).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+        assert_eq!((d.line, d.column), (Some(3 + shift), Some(1)));
+        assert!(d.message.contains("resolved stdlib `from_json` result binding declined"));
+        assert!(d.help.unwrap().contains("stored result"));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source");
+        assert!(repair.edit.unwrap().contains("retain rejection"));
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    } }
+}
+#[test]
+fn named_input_uses_resolved_reference_and_match_span_not_declaration() {
+    for shift in [0, 5] { for name in ["input", "source_text"] {
+        let p = named_fixture(shift, name);
+        let prefix = super::super::prefix(&p, &[], 1).unwrap();
+        assert!(allows_static_output_evaluation(&prefix, &CapabilityConfig::default()));
+        let d = explain(&p).normalized_for_json();
+        assert_eq!((d.line, d.column), (Some(4 + shift), Some(1)));
+        assert!(d.message.contains("resolved stdlib `from_json` result-match statement declined"));
+        assert_eq!(d.repair.unwrap().action, "edit_source");
+    } }
+}
+#[test]
+fn typed_ok_is_accepted_and_does_not_take_a_later_binding_location() {
+    for followed in [false, true] {
+        let mut p = bound_fixture(0, followed);
+        if let Stmt::Let { expr, .. } = &mut p.stmts[0] { *expr = typed_ok(); }
+        assert!(allows_static_output_evaluation(&p, &CapabilityConfig::default()));
+        assert_eq!(explain(&p), runtime_lowering_required());
+    }
+    let mut p = bound_fixture(0, false);
+    if let Stmt::Let { span, .. } = &mut p.stmts[0] { *span = point(4); }
+    p.stmts.insert(0, Stmt::Let { name: "ready".into(), ty: result_type(), expr: typed_ok(), span: point(3) });
+    let prefix = super::super::prefix(&p, &[], 1).unwrap();
+    assert!(allows_static_output_evaluation(&prefix, &CapabilityConfig::default()));
+    let d = explain(&p).normalized_for_json();
+    assert_eq!((d.line, d.column), (Some(4), Some(1)));
+    assert!(d.message.contains("resolved stdlib `from_json` result binding declined"));
+}
+#[test]
+fn earlier_failures_precede_both_new_shapes_even_with_shared_coordinates() {
+    for mut p in [bound_fixture(0, true), named_fixture(0, "input")] {
+        for stmt in &mut p.stmts { match stmt {
+            Stmt::Let { ty: Type::Result(..), span, .. } | Stmt::Match { span, .. } => *span = point(5),
+            _ => (),
+        } }
+        p.stmts.splice(0..0, earlier_statements());
+        let d = explain(&p).normalized_for_json();
+        assert_eq!((d.line, d.column), (Some(5), Some(1)));
+        assert!(d.message.contains("statement: assignment"));
+        assert!(!d.message.contains("resolved stdlib `from_json`"));
+        assert_eq!(d.repair.unwrap().action, "rerun_command");
+    }
+}
+#[test]
+fn input_provenance_locations_repairs_capabilities_and_local_identity_fail_closed() {
+    let mut p = named_fixture(0, "input"); p.stmts.remove(0);
+    assert_eq!(explain(&p), runtime_lowering_required());
+    let mut p = named_fixture(0, "input"); p.stmts.swap(0, 1);
+    assert_eq!(explain(&p), runtime_lowering_required());
+    let mut p = named_fixture(0, "input");
+    if let Stmt::Let { ty, .. } = &mut p.stmts[0] { *ty = Type::Int; }
+    assert_eq!(explain(&p), runtime_lowering_required());
+    for p in [bound_fixture(0, true), named_fixture(0, "input")] {
+        let c = CapabilityConfig::default();
+        let d = runtime_lowering_required().with_path("already.ax").with_span(2, 1);
+        assert_eq!(enrich(d.clone(), &p, &c, Path::new("/"), Path::new("/")), d);
+        let d = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+        let repair = d.repair.clone(); assert_eq!(enrich(d, &p, &c, Path::new("/"), Path::new("/")).repair, repair);
+        let mut c = c; c.clock = true;
+        assert_eq!(enrich(runtime_lowering_required(), &p, &c, Path::new("/"), Path::new("/")), runtime_lowering_required());
+        let mut local = p; local.functions[0].path = "user.ax".into();
+        assert_eq!(explain(&local), runtime_lowering_required());
+    }
+}
