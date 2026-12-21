@@ -5,12 +5,13 @@ fn array_binding<'a>(stmt: &Stmt, program: &'a Program) -> Option<&'a Function> 
     let Stmt::Let { ty: ty @ Type::Struct(struct_name), expr: Expr::Call { name, args, ty: call_ty }, .. } = stmt else {
         return None;
     };
-    if ty != call_ty || args.len() != 2 || !program.structs.iter().any(|s| s.name == *struct_name
+    let array_name = match args.len() { 1 => "array1", 2 => "array2", 3 => "array3", _ => return None };
+    if ty != call_ty || !program.structs.iter().any(|s| s.name == *struct_name
         && matches!(s.fields.as_slice(), [field] if field.name == "source" && field.ty == Type::String)) {
         return None;
     }
-    program.functions.iter().find(|f| f.name == *name && is_i64_std_json_wrapper(f, "array2")
-        && f.return_ty == *ty && matches!(f.params.as_slice(), [a, b] if a.ty == *ty && b.ty == *ty))
+    program.functions.iter().find(|f| f.name == *name && is_i64_std_json_wrapper(f, array_name)
+        && f.return_ty == *ty && f.params.len() == args.len() && f.params.iter().all(|p| p.ty == *ty))
 }
 fn data_expr(expr: &Expr, program: &Program, budget: &mut usize) -> bool {
     if let Expr::Call { name, args, .. } = expr {

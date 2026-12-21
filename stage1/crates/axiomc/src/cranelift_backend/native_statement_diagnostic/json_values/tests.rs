@@ -146,3 +146,108 @@ fn lookalikes_unknown_arguments_missing_spans_and_budget_are_not_guessed() {
     let mut p = fixture(0); if let Stmt::Let { expr: Expr::Call { args, .. }, .. } = &mut p.stmts[1] { args[0] = text(&"x".repeat(256)); }
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+fn arity_fixture(arity: usize, scalar: usize, shift: usize) -> Program {
+    let mut p = fixture(0);
+    for (name, ty, primitive) in [("value_int", Type::Int, "json_stringify_int"),
+        ("value_bool", Type::Bool, "json_stringify_bool")] {
+        p.functions.push(function(name, vec![("value", ty.clone())], value_type(),
+            object(call(primitive, vec![var("value", ty)], Type::String))));
+    }
+    for (name, params) in [("array1", vec!["first"]), ("array3", vec!["first", "second", "third"])] {
+        let mut parts = vec![text("[")];
+        for (index, param) in params.iter().enumerate() {
+            if index != 0 { parts.push(text(",")); }
+            parts.push(call("json_stringify_value", vec![Expr::FieldAccess {
+                base: Box::new(var(param, value_type())), field: "source".into(), ty: Type::String }], Type::String));
+        }
+        parts.push(text("]"));
+        p.functions.push(function(name, params.into_iter().map(|name| (name, value_type())).collect(),
+            value_type(), object(concat(parts))));
+    }
+    let (constructor, literal) = match scalar {
+        0 => ("resolved_value_string", text("worker")),
+        1 => ("resolved_value_int", int(42)),
+        _ => ("resolved_value_bool", Expr::Literal(LiteralValue::Bool(true))),
+    };
+    p.stmts = vec![Stmt::Let { name: "tags".into(), ty: value_type(), span: point(3 + shift),
+        expr: call(&format!("resolved_array{arity}"), (0..arity).map(|_|
+            call(constructor, vec![literal.clone()], value_type())).collect(), value_type()) }];
+    p
+}
+#[test]
+fn array1_and_array3_locate_all_string_integer_boolean_bindings() {
+    for arity in [1, 3] { for scalar in 0..3 {
+        let p = arity_fixture(arity, scalar, 0); let before = serde_json::to_value(&p).unwrap();
+        assert!(!allows_static_output_evaluation(&p, &CapabilityConfig::default()));
+        assert!(lower_i64_top_level_output_program(&p, &CapabilityConfig::default(), Path::new("/"), Path::new("/")).is_none());
+        let d = explain(&p).normalized_for_json();
+        assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+        assert_eq!(d.path.as_deref(), Some("src/main.ax"));
+        assert_eq!((d.line, d.column), (Some(3), Some(1)));
+        assert!(d.message.contains(&format!("resolved stdlib `array{arity}` value binding declined")));
+        assert!(!d.message.contains(&format!("resolved_array{arity}")));
+        let repair = d.repair.unwrap(); assert_eq!(repair.action, "edit_source");
+        assert!(repair.edit.unwrap().contains("retain rejection"));
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    } }
+}
+#[test]
+fn shifted_arity_bindings_follow_provenance_for_all_value_kinds() {
+    for arity in [1, 3] { for scalar in 0..3 {
+        let d = explain(&arity_fixture(arity, scalar, 2));
+        assert_eq!((d.line, d.column), (Some(5), Some(1)));
+    } }
+}
+#[test]
+fn all_mixed_arity_orders_report_first_binding_including_array2() {
+    for order in [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]] {
+        let mut p = arity_fixture(1, 1, 0); p.stmts.clear();
+        for (index, arity) in order.iter().enumerate() {
+            let mut stmt = arity_fixture(*arity, 1, 0).stmts.remove(0);
+            if let Stmt::Let { name, span, .. } = &mut stmt { *name = format!("tags_{index}"); *span = point(3 + index); }
+            p.stmts.push(stmt);
+        }
+        let d = explain(&p).normalized_for_json();
+        assert_eq!((d.line, d.column), (Some(3), Some(1)));
+        assert!(d.message.contains(&format!("resolved stdlib `array{}` value binding declined", order[0])));
+        assert_eq!(d.repair.unwrap().action, "edit_source");
+    }
+}
+#[test]
+fn earlier_non_json_failure_and_noncanonical_arity_calls_do_not_get_json_blame() {
+    for arity in [1, 3] {
+        let mut p = arity_fixture(arity, 1, 0); p.stmts.splice(0..0, earlier_statements());
+        if let Stmt::Let { span, .. } = p.stmts.last_mut().unwrap() { *span = point(5); }
+        let d = explain(&p).normalized_for_json();
+        assert_eq!((d.line, d.column), (Some(5), Some(1)));
+        assert!(d.message.contains("statement: assignment"));
+        assert!(!d.message.contains("resolved stdlib `array"));
+        assert_eq!(d.repair.unwrap().action, "rerun_command");
+        let mut p = arity_fixture(arity, 1, 0);
+        p.functions.iter_mut().find(|f| f.source_name == format!("array{arity}")).unwrap().path = "user.ax".into();
+        assert_eq!(explain(&p), runtime_lowering_required());
+        let mut p = arity_fixture(arity, 1, 0);
+        if let Stmt::Let { expr: Expr::Call { args, .. }, .. } = &mut p.stmts[0] { args.push(args[0].clone()); }
+        assert_eq!(explain(&p), runtime_lowering_required());
+    }
+}
+#[test]
+fn arity_metadata_and_local_scalar_successes_remain_unchanged() {
+    for arity in [1, 3] {
+        let p = arity_fixture(arity, 1, 0); let c = CapabilityConfig::default();
+        let d = runtime_lowering_required().with_path("already.ax").with_span(2, 1);
+        assert_eq!(enrich(d.clone(), &p, &c, Path::new("/"), Path::new("/")), d);
+        let d = runtime_lowering_required().with_repair("run_command", None::<String>, Some("axiomc doctor"));
+        let repair = d.repair.clone(); assert_eq!(enrich(d, &p, &c, Path::new("/"), Path::new("/")).repair, repair);
+        let mut p = p; p.structs.clear();
+        let names = if arity == 1 { vec!["first"] } else { vec!["first", "second", "third"] };
+        let mut f = function(&format!("array{arity}"), names.iter().map(|name| (*name, Type::Int)).collect(), Type::Int,
+            names.iter().map(|name| var(name, Type::Int)).reduce(|lhs, rhs| Expr::BinaryAdd {
+                lhs: Box::new(lhs), rhs: Box::new(rhs), op: ArithmeticOp::Add, ty: Type::Int }).unwrap());
+        f.path = "user.ax".into(); let name = f.name.clone(); p.functions = vec![f];
+        p.stmts = vec![Stmt::Print { expr: call(&name, vec![int(42); arity], Type::Int), span: point(3) }];
+        assert!(lower_i64_top_level_output_program(&p, &c, Path::new("/"), Path::new("/")).is_some());
+        assert_eq!(explain(&p), runtime_lowering_required());
+    }
+}
