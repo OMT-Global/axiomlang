@@ -66,7 +66,7 @@ fn call_data(expr: &Expr, p: &Program, budget: &mut usize) -> bool {
 pub(super) fn enrich(error: Diagnostic, p: &Program, c: &CapabilityConfig, root: &Path, fs: &Path) -> Diagnostic {
     if error.code.as_deref() != Some("backend.runtime_lowering_required") || error.path.is_some() || error.line.is_some() || error.column.is_some()
         || p.path.is_empty() || !p.statics.is_empty() || crate::manifest::KNOWN_CAPABILITIES.iter().any(|k| c.enabled(*k)) { return error; }
-    let [Stmt::Print { expr: Expr::Call { name, args, ty: Type::Int }, .. }] = p.stmts.as_slice() else { return error; };
+    let [Stmt::Print { expr: Expr::Call { name, args, ty: Type::Int }, span: caller, .. }] = p.stmts.as_slice() else { return error; };
     if !args.is_empty() || p.functions.iter().filter(|f| f.name == *name).count() != 1 { return error; }
     let Some(index) = p.functions.iter().position(|f| f.name == *name) else { return error; };
     let helper = &p.functions[index];
@@ -103,6 +103,9 @@ pub(super) fn enrich(error: Diagnostic, p: &Program, c: &CapabilityConfig, root:
         let span = match stmt { Stmt::Let { span,.. } | Stmt::Match { span,.. } => *span, _ => return error };
         if span.line == 0 || span.column == 0 { return error; }
         let mut error = error.with_path(&helper.path).with_span(span.line,span.column);
+        if !p.path.is_empty() && caller.line > 0 && caller.column > 0 {
+            error.related.push(Diagnostic::new("build", format!("outer call to `{}` requested here", helper.source_name)).with_path(&p.path).with_span(caller.line, caller.column));
+        }
         error.message.push_str(&format!("; first declined called-helper compilation prefix: {role} in `{}` through resolved stdlib `{}`",helper.source_name,function.source_name));
         error.help = Some(concat!(
             "location is the containing statement inside the resolved called helper, not the caller print or a call-expression token. Earlier helper-body prefixes were accepted ",

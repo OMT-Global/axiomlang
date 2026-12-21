@@ -247,3 +247,28 @@ fn called_serdes_earlier_result_binding_wins_over_later_serialization() {
     let dir=tempfile::tempdir().unwrap();fixture(dir.path(),&source,false);check(dir.path());let out=build(dir.path());assert_eq!(out.status.code(),Some(1));let j:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(j["error"]["code"],"backend.runtime_lowering_required");assert_eq!(j["error"]["line"],4);assert!(j["error"]["message"].as_str().unwrap().contains("result binding"));assert!(j["error"]["message"].as_str().unwrap().contains("`from_json`"));
 }
+
+#[test]
+fn called_helper_reports_distinct_caller_and_body_paths() {
+    for (body_gap, caller_gap) in [(0, 0), (4, 0), (0, 9)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let entry = format!("import \"helper.ax\"\n{}print roundtrip_object()\n", "\n".repeat(caller_gap));
+        fixture(root, &entry, false);
+        let helper = root.join("src/helper.ax");
+        fs::write(&helper, format!(
+            "import \"std/serdes.ax\"\npub fn roundtrip_object(): int {{\n{}    let r: Result<Value, ParseError> = from_json(\"1\")\n    return 0\n}}\n",
+            "\n".repeat(body_gap)
+        )).unwrap();
+        let out = build(root);
+        assert_eq!(out.status.code(), Some(1));
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let err = &j["error"];
+        assert_eq!(err["code"], "backend.runtime_lowering_required");
+        assert_eq!(err["path"], helper.display().to_string());
+        assert_eq!(err["line"], body_gap + 3);
+        assert!(err["related"].as_array().unwrap().iter().any(|r|
+            r["path"] == root.join("src/main.ax").display().to_string()
+                && r["line"] == caller_gap + 2));
+    }
+}
