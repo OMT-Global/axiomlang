@@ -18,6 +18,7 @@
 //! governed gate updates land. No `runtime_complete` claim is made here.
 
 pub mod aggregate;
+pub mod snapshot;
 
 use super::backend::{BackendLifecycleDeclaration, LifecycleAdapter};
 use super::{
