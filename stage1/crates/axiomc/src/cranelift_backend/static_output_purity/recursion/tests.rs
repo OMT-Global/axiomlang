@@ -145,3 +145,32 @@ fn depth_limit_before_cycle_retains_generic_failure() {
     assert!(!allows_static_output_evaluation(&p, &CapabilityConfig::default()));
     assert!(reason(&p).is_none());
 }
+
+#[test]
+fn recursive_rejection_carries_specific_edit_source_repair() {
+    let d = reason(&fixture()).expect("recursion diagnostic");
+    let repair = d.repair.expect("specific repair");
+    assert_eq!(repair.action, "edit_source");
+    let edit = repair.edit.unwrap();
+    assert!(edit.contains("recursive call to `render_items`"));
+    assert!(edit.contains("supported native form"));
+    assert!(edit.contains("preserves the computed result"));
+    assert!(edit.contains("this proven recursive call"));
+    assert!(edit.contains("evaluator fallback"));
+    // Span, code, message and related caller are preserved.
+    assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+    assert_eq!((d.line, d.column), (Some(76), Some(1)));
+    assert!(d.message.contains("recursive call to `render_items`"));
+    assert_eq!(d.related.len(), 1);
+    assert_eq!((d.related[0].line, d.related[0].column), (Some(3), Some(1)));
+}
+
+#[test]
+fn edit_source_repair_is_specific_not_a_constant_or_blanket_recursion_claim() {
+    let d = reason(&fixture()).unwrap();
+    let edit = d.repair.unwrap().edit.unwrap();
+    assert!(edit.contains("this proven recursive call"));
+    assert!(!edit.contains("every recursion"));
+    assert!(!edit.contains("all recursion"));
+    assert!(edit.contains("Do not substitute a constant"));
+}
