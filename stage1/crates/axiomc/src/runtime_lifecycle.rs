@@ -14,6 +14,7 @@
 //! with `lifecycle.ownership_cycle` so deterministic cleanup paths always exist.
 
 pub mod backend;
+pub mod borrow_view;
 
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -404,6 +405,47 @@ impl LifecycleRuntime {
         }
         storage[offset..end].copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Read bytes through an ACTIVE SHARED OR MUTABLE borrow from that borrow's
+    /// actual owner's allocation (#1426 in-extent read-through).
+    ///
+    /// A shared or mutable borrow holder can read the owner's storage DURING the
+    /// borrow extent without an owner handle. It resolves the owner strictly from
+    /// the borrow record (no arbitrary owner selection) and reuses the existing
+    /// active-owner and bounds checks. It is read-only: it does NOT mutate state,
+    /// record events, or relax the owner-based `write` prohibition or borrow
+    /// exclusivity. Ended/unknown borrows and non-active owners fail closed, and
+    /// out-of-bounds or overflowing reads fail before any access, preserving the
+    /// existing diagnostic semantics (the owner-based `read` is likewise
+    /// event-silent).
+    pub fn read_through_borrow(
+        &self,
+        borrow: BorrowId,
+        offset: usize,
+        length: usize,
+    ) -> Result<Vec<u8>, LifecycleError> {
+        let record = self
+            .borrows
+            .get(&borrow)
+            .copied()
+            .ok_or(LifecycleError::UnknownBorrow(borrow))?;
+        let owner = record.owner;
+        self.require_active_owner(owner)?;
+        let allocation = self.owner(owner)?.allocation;
+        let storage = &self
+            .allocations
+            .get(&allocation)
+            .expect("active owner must have an allocation")
+            .bytes;
+        let end = offset.saturating_add(length);
+        if end > storage.len() {
+            return Err(LifecycleError::AllocationFailure {
+                requested: end,
+                limit: storage.len(),
+            });
+        }
+        Ok(storage[offset..end].to_vec())
     }
 
     pub fn read(
@@ -1000,6 +1042,12 @@ impl LifecycleRuntime {
 
 #[cfg(test)]
 mod write_through_borrow_tests;
+
+#[cfg(test)]
+mod read_through_borrow_tests;
+
+#[cfg(test)]
+mod borrow_view_tests;
 
 #[cfg(test)]
 mod tests {
