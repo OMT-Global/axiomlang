@@ -69,6 +69,8 @@ STATUS_LABELS: dict[tuple[str, str], str] = {
     ("not_produced", "runtime_lowering_required"): "blocked (runtime_lowering_required)",
 }
 
+BLOCKED_STATUS = STATUS_LABELS[("not_produced", "runtime_lowering_required")]
+
 
 def discover_packages(root: Path) -> list[dict[str, Any]]:
     """Discover example packages deterministically; fail on duplicate/omitted."""
@@ -117,28 +119,37 @@ def validate_lowering(lowering: Any, label: str) -> tuple[str, str]:
         lowering.get("known_value_static_folds"),
         lowering.get("legacy_fallback_attempted"),
     )
+    if any(type(value) is not bool for value in actual):
+        raise EvidenceError(f"{label}: lowering boolean fields must be JSON booleans, not ints")
     if actual != expected:
         raise EvidenceError(f"{label}: mismatched lowering boolean tuple for {mode}")
     return execution, mode
 
 
 def classify_envelope(envelope: Any, label: str) -> dict[str, str]:
-    """Classify one build envelope into a table row, or fail closed."""
+    """Classify one build envelope into a table row, or fail closed.
+
+    Success envelopes are strict: they must carry backend=cranelift and a target.
+    Canonical blocked envelopes (ok=false, backend.runtime_lowering_required) omit
+    backend and target like stage1/json-fixtures/build/runtime-lowering-required.json;
+    those omissions are accepted, but a wrong explicit backend or a malformed
+    explicit target is rejected, and no target is fabricated.
+    """
     if not isinstance(envelope, dict):
         raise EvidenceError(f"{label}: build envelope is not an object")
     if envelope.get("schema_version") != SCHEMA_VERSION:
         raise EvidenceError(f"{label}: mismatched build schema_version")
     if envelope.get("command") != "build":
         raise EvidenceError(f"{label}: envelope is not a build command")
-    if envelope.get("backend") != SUPPORTED_BACKEND:
-        raise EvidenceError(f"{label}: unsupported backend evidence (expected cranelift)")
-    target = envelope.get("target")
-    if not isinstance(target, str) or not target:
-        raise EvidenceError(f"{label}: missing target evidence")
     ok = envelope.get("ok")
-    if not isinstance(ok, bool):
+    if type(ok) is not bool:
         raise EvidenceError(f"{label}: missing/invalid ok flag")
     if ok:
+        if envelope.get("backend") != SUPPORTED_BACKEND:
+            raise EvidenceError(f"{label}: unsupported backend evidence (expected cranelift)")
+        target = envelope.get("target")
+        if not isinstance(target, str) or not target:
+            raise EvidenceError(f"{label}: missing target evidence")
         execution, mode = validate_lowering(envelope.get("lowering"), label)
         key = (execution, mode)
         if key not in STATUS_LABELS:
@@ -158,6 +169,11 @@ def classify_envelope(envelope: Any, label: str) -> dict[str, str]:
         execution, mode = validate_lowering(envelope.get("lowering"), label)
         if (execution, mode) != ("not_produced", "runtime_lowering_required"):
             raise EvidenceError(f"{label}: blocked envelope has mismatched lowering evidence")
+        if "backend" in envelope and envelope.get("backend") != SUPPORTED_BACKEND:
+            raise EvidenceError(f"{label}: blocked envelope has a wrong explicit backend")
+        target = envelope.get("target")
+        if "target" in envelope and (not isinstance(target, str) or not target):
+            raise EvidenceError(f"{label}: blocked envelope has a malformed explicit target")
         status = STATUS_LABELS[(execution, mode)]
     return {
         "package": label,
@@ -171,14 +187,19 @@ def classify_envelope(envelope: Any, label: str) -> dict[str, str]:
 def build_envelope(compiler: Path, package_path: Path) -> dict[str, Any]:
     """Run offline locked Cranelift `build --json`; never run the artifact.
 
-    No timeout/signals are used (no forced process termination). Infrastructure
-    failures fail closed with a path-free message.
+    No timeout/signals are used (no forced process termination). A negative exit
+    (termination by signal), a non-parseable/non-object envelope, or a subprocess
+    exit that disagrees with the ok flag all fail closed with a path-free message.
     """
     command = [str(compiler), "build", str(package_path), *BUILD_FLAGS]
     try:
         completed = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as exc:
         raise EvidenceError(f"compiler invocation failed (infrastructure): {exc.strerror}") from exc
+    if completed.returncode < 0:
+        raise EvidenceError(
+            f"compiler terminated by signal {-completed.returncode} (infrastructure)"
+        )
     stdout = completed.stdout or ""
     try:
         envelope = json.loads(stdout)
@@ -189,6 +210,15 @@ def build_envelope(compiler: Path, package_path: Path) -> dict[str, Any]:
         ) from exc
     if not isinstance(envelope, dict):
         raise EvidenceError("compiler JSON envelope is not an object (infrastructure)")
+    ok = envelope.get("ok")
+    if type(ok) is not bool:
+        raise EvidenceError("build envelope ok flag is not a boolean (malformed)")
+    if completed.returncode == 0 and ok is not True:
+        raise EvidenceError("subprocess exit 0 disagrees with ok=false (mismatched evidence)")
+    if completed.returncode != 0 and ok is not False:
+        raise EvidenceError(
+            f"subprocess exit {completed.returncode} disagrees with ok=true (mismatched evidence)"
+        )
     return envelope
 
 
@@ -219,10 +249,21 @@ def collect_rows(
         shutil.rmtree(temp_root, ignore_errors=True)
     if len(rows) != len(packages):
         raise EvidenceError("omitted packages: row count does not match discovery")
-    targets = {row["target"] for row in rows}
-    if len(targets) != 1:
-        raise EvidenceError(f"mismatched targets across packages: {sorted(targets)}")
-    target = next(iter(targets))
+    success_targets = {
+        row["target"]
+        for row in rows
+        if row["status"] != BLOCKED_STATUS and isinstance(row["target"], str) and row["target"]
+    }
+    if not success_targets:
+        raise EvidenceError("no actual native target from successful reports")
+    if len(success_targets) != 1:
+        raise EvidenceError(
+            f"inconsistent targets across successful packages: {sorted(success_targets)}"
+        )
+    target = next(iter(success_targets))
+    all_targets = {row["target"] for row in rows if row["target"] is not None}
+    if all_targets != {target}:
+        raise EvidenceError(f"inconsistent targets across packages: {sorted(all_targets)}")
     if expected_target is not None and target != expected_target:
         raise EvidenceError(f"target {target!r} does not match expected {expected_target!r}")
     rows.sort(key=lambda row: row["package"])

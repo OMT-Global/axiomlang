@@ -358,5 +358,188 @@ class MainTests(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+ROOT = Path(__file__).resolve().parents[2]
+REAL_BLOCKED_FIXTURE = ROOT / "stage1/json-fixtures/build/runtime-lowering-required.json"
+
+
+def real_blocked() -> dict:
+    """Load the REAL canonical blocked fixture unmodified (omits backend/target)."""
+    return json.loads(REAL_BLOCKED_FIXTURE.read_text(encoding="utf-8"))
+
+
+class RealBlockedFixtureTests(unittest.TestCase):
+    def test_real_fixture_omits_backend_and_target(self):
+        env = real_blocked()
+        self.assertNotIn("backend", env)
+        self.assertNotIn("target", env)
+        self.assertFalse(env["ok"])
+
+    def test_real_fixture_classifies_as_blocked_without_fabrication(self):
+        row = MATRIX.classify_envelope(real_blocked(), "agent_native_authorize")
+        self.assertEqual(row["status"], MATRIX.BLOCKED_STATUS)
+        self.assertIsNone(row["target"])
+        self.assertEqual(row["execution_mode"], "not_produced")
+        self.assertEqual(row["lowering_mode"], "runtime_lowering_required")
+
+
+class StrictBooleanTests(unittest.TestCase):
+    def test_lowering_int_boolean_fails_closed(self):
+        env = success_envelope("direct_native_runtime", "direct_native_runtime")
+        env["lowering"]["direct_native_runtime"] = 1  # Python 1 == True must NOT pass
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+    def test_lowering_string_boolean_fails_closed(self):
+        env = success_envelope("bounded_static_output", "bounded_static_output")
+        env["lowering"]["known_value_static_folds"] = "true"
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+    def test_ok_int_fails_closed(self):
+        env = success_envelope("direct_native_runtime", "direct_native_runtime")
+        env["ok"] = 1
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+    def test_blocked_lowering_int_fails_closed(self):
+        env = real_blocked()
+        env["lowering"]["legacy_fallback_attempted"] = 1
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+
+class ExitAgreementTests(unittest.TestCase):
+    def _run(self, returncode, envelope):
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=json.dumps(envelope), stderr=""
+        )
+        with mock.patch.object(MATRIX.subprocess, "run", return_value=completed):
+            return MATRIX.build_envelope(Path("/c"), Path("/p"))
+
+    def test_exit0_ok_false_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(0, real_blocked())
+
+    def test_exit1_ok_true_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(1, success_envelope("direct_native_runtime", "direct_native_runtime"))
+
+    def test_negative_signal_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(-15, success_envelope("direct_native_runtime", "direct_native_runtime"))
+
+    def test_exit1_ok_false_blocked_accepted(self):
+        env = self._run(1, real_blocked())
+        self.assertFalse(env["ok"])
+
+    def test_exit0_ok_true_success_accepted(self):
+        env = self._run(0, success_envelope("direct_native_runtime", "direct_native_runtime"))
+        self.assertTrue(env["ok"])
+
+
+class BlockedExplicitFieldTests(unittest.TestCase):
+    def test_blocked_wrong_explicit_backend_fails_closed(self):
+        env = real_blocked()
+        env["backend"] = "generated-rust"
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+    def test_blocked_malformed_explicit_target_fails_closed(self):
+        env = real_blocked()
+        env["target"] = ""
+        with self.assertRaises(MATRIX.EvidenceError):
+            MATRIX.classify_envelope(env, "x")
+
+    def test_blocked_consistent_explicit_fields_accepted(self):
+        env = real_blocked()
+        env["backend"] = "cranelift"
+        env["target"] = TARGET
+        row = MATRIX.classify_envelope(env, "x")
+        self.assertEqual(row["status"], MATRIX.BLOCKED_STATUS)
+        self.assertEqual(row["target"], TARGET)
+
+
+class MixedMatrixTests(unittest.TestCase):
+    def _runner(self, mapping):
+        def runner(compiler, package_path):
+            return mapping[package_path.name]
+
+        return runner
+
+    def test_blocked_first_then_realistic_successes(self):
+        root = make_root(
+            {
+                "agent_native_authorize": "agent-native-authorize",
+                "hello": "hello-stage1",
+                "arrays": "arrays-stage1",
+            }
+        )
+        try:
+            mapping = {
+                "agent_native_authorize": real_blocked(),
+                "hello": success_envelope("direct_native_runtime", "direct_native_runtime"),
+                "arrays": success_envelope("bounded_static_output", "bounded_static_output"),
+            }
+            rows, target = MATRIX.collect_rows(
+                Path("/c"), root, None, runner=self._runner(mapping)
+            )
+            self.assertEqual(target, TARGET)
+            self.assertEqual(len(rows), 3)
+            by_pkg = {r["package"]: r for r in rows}
+            self.assertEqual(by_pkg["agent_native_authorize"]["status"], MATRIX.BLOCKED_STATUS)
+            self.assertIsNone(by_pkg["agent_native_authorize"]["target"])
+            self.assertEqual(by_pkg["hello"]["status"], "direct native")
+            self.assertEqual(
+                by_pkg["arrays"]["status"], "bounded static output (not runtime proof)"
+            )
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_all_blocked_no_actual_target_fails_closed(self):
+        root = make_root({"a": "a-stage1", "b": "b-stage1"})
+        try:
+            mapping = {"a": real_blocked(), "b": real_blocked()}
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(Path("/c"), root, None, runner=self._runner(mapping))
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_blocked_inconsistent_target_fails_closed(self):
+        root = make_root({"a": "a-stage1", "hello": "hello-stage1"})
+        try:
+            blocked = real_blocked()
+            blocked["target"] = "other-target"
+            mapping = {
+                "a": blocked,
+                "hello": success_envelope("direct_native_runtime", "direct_native_runtime"),
+            }
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(Path("/c"), root, None, runner=self._runner(mapping))
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_blocked_first_expected_target_mismatch_fails_closed(self):
+        root = make_root({"a": "a-stage1", "hello": "hello-stage1"})
+        try:
+            mapping = {
+                "a": real_blocked(),
+                "hello": success_envelope("direct_native_runtime", "direct_native_runtime"),
+            }
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(
+                    Path("/c"), root, "other-target", runner=self._runner(mapping)
+                )
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
