@@ -74,14 +74,20 @@ case "$mode" in
     fi
     if [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "invalid" ]]; then
       printf '{"backend":"cranelift","ok":false'
+    elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "empty" ]]; then
+      printf '{"backend":"cranelift","ok":true,"cases":[]}'
+    elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "unit-only" ]]; then
+      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"unit","ok":true}]}'
     elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "missing-binary" ]]; then
-      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":null}]}'
+      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":null,"ok":true,"exit_code":0}]}'
     elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "lowering-tolerated" ]]; then
       printf '{"backend":"cranelift","ok":false,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":null,"ok":false,"error":{"code":"backend.runtime_lowering_required"},"lowering":{"schema_version":"axiom.build-lowering-evidence.v1","lowering_mode":"runtime_lowering_required","execution_mode":"not_produced"}}]}'
     elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "lowering-no-evidence" ]]; then
       printf '{"backend":"cranelift","ok":false,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":null,"ok":false,"error":{"code":"backend.runtime_lowering_required"}}]}'
+    elif [[ "${AXIOM_FAKE_CARGO_JSON:-valid}" == "missing-outcome" ]]; then
+      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":"/fake/property-bin","exit_code":0}]}'
     else
-      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":"/fake/property-bin"}]}'
+      printf '{"backend":"cranelift","ok":true,"cases":[{"kind":"property","name":"fake_property","generated_rust":null,"duration_ms":1,"binary":"/fake/property-bin","ok":true,"exit_code":0}]}'
     fi
     ;;
   *)
@@ -114,25 +120,34 @@ if find "$action_report_root" -maxdepth 1 -name 'axiom-compiler-property-craneli
   exit 1
 fi
 
-if PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" AXIOM_FAKE_CARGO_JSON=invalid bash "$script" >/dev/null 2>&1; then
-  echo "compiler property checks must fail on invalid JSON" >&2
-  exit 1
-fi
+expect_report_rejected() {
+  local driver="$1" fixture="$2" diagnostic="$3"
+  local output
+  if output="$(PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" GITHUB_STEP_SUMMARY="" \
+    AXIOM_FAKE_CARGO_JSON="$fixture" bash "$driver" 2>&1)"; then
+    echo "$driver accepted a $fixture report" >&2
+    exit 1
+  fi
+  if [[ "$output" != *"$diagnostic"* ]]; then
+    echo "$fixture failed for the wrong reason: $output" >&2
+    exit 1
+  fi
+}
 
-if PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" AXIOM_FAKE_CARGO_JSON=missing-binary bash "$script" >/dev/null 2>&1; then
-  echo "compiler property checks must fail when a property case was not executed" >&2
-  exit 1
-fi
+stdlib_script="$repo_root/scripts/ci/run-stdlib-property-checks.sh"
+expect_report_rejected "$script" invalid "report unreadable"
+expect_report_rejected "$script" missing-binary "was not executed"
+expect_report_rejected "$script" lowering-no-evidence "lacks bounded lowering evidence schema"
+expect_report_rejected "$script" missing-outcome "lacks a boolean outcome"
+expect_report_rejected "$stdlib_script" missing-outcome "lacks a boolean outcome"
+expect_report_rejected "$stdlib_script" empty "produced no cases"
+expect_report_rejected "$stdlib_script" unit-only "non-property case"
 
-if ! PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" AXIOM_FAKE_CARGO_JSON=lowering-tolerated bash "$script" >/dev/null 2>&1; then
+if ! PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" AXIOM_FAKE_CARGO_JSON=lowering-tolerated bash "$script" >"$harness_tmp/lowering.log"; then
   echo "compiler property checks must accept tolerated unexecuted cases with bounded lowering evidence" >&2
   exit 1
 fi
-
-if PATH="$fake_bin:$PATH" TMPDIR="$run_tmp" AXIOM_FAKE_CARGO_JSON=lowering-no-evidence bash "$script" >/dev/null 2>&1; then
-  echo "compiler property checks must fail tolerated failures that lack bounded lowering evidence" >&2
-  exit 1
-fi
+grep -Fq 'compiler properties passed: 0/1 (runtime lowering required: 1)' "$harness_tmp/lowering.log"
 
 if find "$run_tmp" -maxdepth 1 -name 'axiom-compiler-property-cranelift*' -print -quit | grep -q .; then
   echo "compiler property checks must remove temporary report directories after JSON validation failure" >&2
