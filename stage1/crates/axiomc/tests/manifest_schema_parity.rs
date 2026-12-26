@@ -43,6 +43,34 @@ fn manifest_defaults_apply_only_when_build_table_is_absent() {
 }
 
 #[test]
+fn workspace_members_reject_blank_entries_without_requiring_members() {
+    let v = validator();
+    for root in ["", PACKAGE] {
+        for fields in ["", "members = []", "members = ['my app', ' lib ']"] {
+            assert_parity(&v, &format!("{root}[workspace]\n{fields}\n"), true);
+        }
+        for fields in ["members = ['lib', 'lib']", "member = ['lib']"] {
+            assert_parity(&v, &format!("{root}[workspace]\n{fields}\n"), false);
+        }
+        // Include whitespace where ECMAScript and Rust disagree on \s.
+        for member in ["", " ", "\t\r\n", "\u{85}", "\u{a0}\u{2003}\u{3000}"] {
+            let workspace = serde_json::json!({"workspace": {"members": ["lib", member]}});
+            let source = format!("{root}{}", toml::to_string(&workspace).unwrap());
+            assert_parity(&v, &source, false);
+            let error = parse_manifest_exact(source.as_bytes(), Path::new("axiom.toml"))
+                .expect_err("blank workspace member");
+            assert_eq!(error.message, "missing or empty workspace.members[1]");
+            assert_eq!(error.path.as_deref(), Some("axiom.toml"));
+        }
+        for member in ["\u{feff}", "\u{200b}", " \u{85}app "] {
+            let workspace = serde_json::json!({"workspace": {"members": [member]}});
+            let source = format!("{root}{}", toml::to_string(&workspace).unwrap());
+            assert_parity(&v, &source, true);
+        }
+    }
+}
+
+#[test]
 fn manifest_build_requires_package_even_in_workspace() {
     let v = validator();
     let build = "[build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n";
