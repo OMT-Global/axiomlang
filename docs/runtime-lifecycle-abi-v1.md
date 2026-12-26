@@ -15,6 +15,33 @@ resource handles. It records lifecycle operations for inspection without
 exposing host addresses or handles. Backend-specific layout and code emission
 remain separate adapters over this state machine.
 
+The backend declaration boundary lives in
+`stage1/crates/axiomc/src/runtime_lifecycle/backend.rs`. A
+`BackendLifecycleDeclaration` records the supported lifecycle feature ids, the
+allocation failure model, and the diagnostics a backend can emit. Construction
+is only possible through validated `new`: the model must name the implemented
+synthetic-reference admission-limit model (modeled admission failures are
+explicit results that preserve the original owner/allocation; host
+allocator/capacity failures of the reference storage are outside that
+guarantee and are neither provoked nor tested), the declared diagnostics are
+a witness-based inventory — exactly the codes a public-API call sequence can
+emit from a fresh adapter under the same declaration, modeling operation
+guard conjunctions and state-seeding prerequisites — plus the unconditional
+unsupported-feature gate, while the adapter's total mapped vocabulary always
+applies (no runtime error is suppressed), and declaration implications
+guarantee
+that `deterministic_cleanup` also declares every scope-exit cleanup feature
+(defer, drop, aggregate cleanup, recursive destroy, capability resource) and
+that `panic_unwind` declares `deterministic_cleanup`. `LifecycleAdapter` gates
+every lifecycle operation on that declaration before touching the state
+machine: missing support fails closed with
+`backend.unsupported_lifecycle_feature` carrying the backend id, feature id,
+operation id, and source span, without state or event mutation, and never
+falls back to host ownership or allocator behavior. This slice proves the
+declaration/gate boundary and executable cleanup through the adapter; wiring
+the production Cranelift declaration into lowering and direct-native
+executable evidence remain follow-up work.
+
 The first direct-native adapter evidence covers projection-sensitive movement
 of a fixed array, including nested projected element slots, out of an owned
 local struct. The Cranelift lowering transfers the existing projected element
