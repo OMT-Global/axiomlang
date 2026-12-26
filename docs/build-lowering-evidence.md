@@ -79,32 +79,31 @@ not imply runtime support or a successful example build; the per-package outcome
 is the evidence. The table fails closed on unknown or infrastructure errors
 rather than absorbing them as rows.
 
-The measured Linux output is
-[example-build-status-linux-x86-64.md](example-build-status-linux-x86-64.md)
-(deferred: supplied in the combined tree, not generated here). Per
-[Target Support v1](target-support-v1.md), only `x86_64-unknown-linux-gnu` is
-measured here; `aarch64-apple-darwin` (macOS arm64) requires separate qualified
-exact-host evidence. This is not a cross-target or release qualification, and
-the generator is not asserted to be wired into CI.
+See the [Linux x86-64 build results](example-build-status-linux-x86-64.md).
+These results cover only `x86_64-unknown-linux-gnu`. The other target in
+[Target Support v1](target-support-v1.md), `aarch64-apple-darwin`, needs a
+separate run on a qualified macOS host. This snapshot does not establish
+release readiness or run automatically in CI.
 
-### Usage
+### Regenerate or compare the Linux table
 
-Offline regeneration (explicit local compiler; no network, no binary execution):
-
-```sh
-python3 scripts/ci/render-example-build-status.py \
-  --compiler <path-to-axiomc> --root . \
-  --output docs/example-build-status-linux-x86-64.md
-```
-
-Read-only comparison against a prior table (never modifies it):
+From the repository root on Linux x86-64, use Python 3.11 or later and set
+`AXIOMC` to the absolute path of a local stage1 compiler built from this
+checkout. Both commands build the examples offline without running their
+output. The first updates the table; the second reports differences without
+modifying it. Both reject results for a different target.
 
 ```sh
 python3 scripts/ci/render-example-build-status.py \
-  --compiler <path-to-axiomc> --root . \
-  --compare docs/example-build-status-linux-x86-64.md
+  --compiler "${AXIOMC:?Set AXIOMC to the local compiler path}" --root . \
+  --target x86_64-unknown-linux-gnu --output docs/example-build-status-linux-x86-64.md
 ```
 
-`--target <triple>` optionally pins the expected native target; a mismatch fails
-closed. Offline unit tests:
+```sh
+python3 scripts/ci/render-example-build-status.py \
+  --compiler "${AXIOMC:?Set AXIOMC to the local compiler path}" --root . \
+  --target x86_64-unknown-linux-gnu --compare docs/example-build-status-linux-x86-64.md
+```
+
+Run the offline unit tests with
 `python3 scripts/ci/test-render-example-build-status.py`.

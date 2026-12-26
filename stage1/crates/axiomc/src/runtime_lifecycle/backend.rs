@@ -506,6 +506,22 @@ impl LifecycleAdapter {
         self.finish(result, span)
     }
 
+    /// Write through an active mutable borrow (#1426 in-extent write-through).
+    /// Gated by BOTH `allocation` and `borrow_extent`; an unsupported feature
+    /// fails closed before any ownership state is touched. The owner-based
+    /// `write` prohibition and borrow exclusivity are unchanged.
+    pub fn write_through_borrow(
+        &mut self,
+        borrow: BorrowId,
+        offset: usize,
+        bytes: &[u8],
+        span: SourceSpan,
+    ) -> Result<(), Diagnostic> {
+        self.guard(&["allocation", "borrow_extent"], "write_through_borrow", span)?;
+        let result = self.runtime.write_through_borrow(borrow, offset, bytes);
+        self.finish(result, span)
+    }
+
     pub fn read(
         &self,
         owner: OwnerId,

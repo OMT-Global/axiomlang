@@ -361,6 +361,51 @@ impl LifecycleRuntime {
         Ok(())
     }
 
+    /// Write bytes through an ACTIVE MUTABLE borrow to that borrow's actual
+    /// owner's allocation (#1426 in-extent mutable-slice write-through).
+    ///
+    /// This is the narrow primitive that lets a mutable-slice holder mutate the
+    /// owner's storage DURING the borrow extent; the owner observes the bytes
+    /// immediately and after the extent ends. It resolves the owner strictly
+    /// from the borrow record (no arbitrary owner selection) and does NOT relax
+    /// the owner-based `write` prohibition (which still requires no borrows) or
+    /// borrow exclusivity. Shared, ended/unknown, and non-active-owner borrows
+    /// are rejected, and out-of-bounds or overflowing writes fail before any
+    /// mutation, preserving the existing diagnostic and event semantics (the
+    /// owner-based `write` is likewise event-silent).
+    pub fn write_through_borrow(
+        &mut self,
+        borrow: BorrowId,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), LifecycleError> {
+        let record = self
+            .borrows
+            .get(&borrow)
+            .copied()
+            .ok_or(LifecycleError::UnknownBorrow(borrow))?;
+        if record.mode != BorrowMode::Mutable {
+            return Err(LifecycleError::BorrowConflict(record.owner));
+        }
+        let owner = record.owner;
+        self.require_active_owner(owner)?;
+        let allocation = self.owner(owner)?.allocation;
+        let storage = &mut self
+            .allocations
+            .get_mut(&allocation)
+            .expect("active owner must have an allocation")
+            .bytes;
+        let end = offset.saturating_add(bytes.len());
+        if end > storage.len() {
+            return Err(LifecycleError::AllocationFailure {
+                requested: end,
+                limit: storage.len(),
+            });
+        }
+        storage[offset..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
     pub fn read(
         &self,
         owner: OwnerId,
@@ -952,6 +997,9 @@ impl LifecycleRuntime {
         self.operations.push(operation);
     }
 }
+
+#[cfg(test)]
+mod write_through_borrow_tests;
 
 #[cfg(test)]
 mod tests {
