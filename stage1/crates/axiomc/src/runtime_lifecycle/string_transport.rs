@@ -24,6 +24,7 @@ use super::{
 };
 use crate::diagnostics::Diagnostic;
 use crate::mir::SourceSpan;
+use std::collections::BTreeMap;
 
 /// Lifecycle features this slice exercises. Construction fails closed with
 /// `backend.unsupported_lifecycle_feature` when any is undeclared, before any
@@ -107,6 +108,9 @@ pub struct TransportEvent {
 /// across user-function call boundaries.
 pub struct StringCallTransport {
     adapter: LifecycleAdapter,
+    // Only live owners have entries. Resizing changes allocation layout,
+    // never the logical payload length established at materialization.
+    lengths: BTreeMap<OwnerId, usize>,
     events: Vec<TransportEvent>,
 }
 
@@ -129,8 +133,21 @@ impl StringCallTransport {
         }
         Ok(Self {
             adapter: LifecycleAdapter::new(declaration, allocation_limit, source_path),
+            lengths: BTreeMap::new(),
             events: Vec::new(),
         })
+    }
+
+    fn validate_length(&self, value: &OwnedString, span: SourceSpan) -> Result<(), Diagnostic> {
+        // Leave unknown, moved and dropped owners to the operation's own
+        // lifecycle checks (in particular, a repeated drop is double_free).
+        if let Some(&len) = self.lengths.get(&value.owner)
+            && value.len != len
+        {
+            return Err(Diagnostic::new("build", "string length does not match its owner")
+                .with_span(span.line, span.column));
+        }
+        Ok(())
     }
 
     pub fn enter_scope(&mut self) {
@@ -156,6 +173,7 @@ impl StringCallTransport {
             let _ = self.adapter.drop_value(owner, span);
             return Err(error);
         }
+        self.lengths.insert(owner, bytes.len());
         Ok(OwnedString {
             owner,
             len: bytes.len(),
@@ -188,10 +206,13 @@ impl StringCallTransport {
         value: OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
+        self.validate_length(&value, span)?;
         // A copy made before resize still names this owner, but its capacity
         // is only a snapshot. Capture the live layout before invalidating it.
         let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let moved = self.adapter.move_string_across_call(value.owner, kind, span)?;
+        self.lengths.remove(&value.owner);
+        self.lengths.insert(moved, value.len);
         self.events.push(TransportEvent {
             kind,
             from: value.owner,
@@ -210,6 +231,7 @@ impl StringCallTransport {
     /// Reads are borrow-compatible; the bytes are the runtime content, not a
     /// compile-time fold.
     pub fn bytes(&self, value: &OwnedString, span: SourceSpan) -> Result<Vec<u8>, Diagnostic> {
+        self.validate_length(value, span)?;
         self.adapter.read(value.owner, 0, value.len, span)
     }
 
@@ -219,8 +241,10 @@ impl StringCallTransport {
         value: &OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
+        self.validate_length(value, span)?;
         let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let owner = self.adapter.clone_value(value.owner, span)?;
+        self.lengths.insert(owner, value.len);
         Ok(OwnedString {
             owner,
             len: value.len,
@@ -238,6 +262,7 @@ impl StringCallTransport {
         new_capacity: usize,
         span: SourceSpan,
     ) -> Result<(), Diagnostic> {
+        self.validate_length(value, span)?;
         if new_capacity < value.len {
             return Err(Diagnostic::new(
                 "build",
@@ -255,6 +280,7 @@ impl StringCallTransport {
         mode: BorrowMode,
         span: SourceSpan,
     ) -> Result<BorrowId, Diagnostic> {
+        self.validate_length(value, span)?;
         self.adapter.borrow(value.owner, mode, span)
     }
 
@@ -264,13 +290,21 @@ impl StringCallTransport {
 
     /// Discharge the cleanup obligation exactly once.
     pub fn drop_string(&mut self, value: &OwnedString, span: SourceSpan) -> Result<(), Diagnostic> {
-        self.adapter.drop_value(value.owner, span)
+        self.validate_length(value, span)?;
+        self.adapter.drop_value(value.owner, span)?;
+        self.lengths.remove(&value.owner);
+        Ok(())
     }
 
     /// Scope exit on any reason discharges outstanding obligations through
     /// the accepted deterministic cleanup order.
     pub fn exit_scope(&mut self, reason: ExitReason, span: SourceSpan) -> Result<(), Diagnostic> {
-        self.adapter.exit_scope(reason, span)
+        self.adapter.exit_scope(reason, span)?;
+        // Follow the adapter's actual cleanup, including returned values
+        // now owned by the caller, rather than mirroring its scope stack.
+        self.lengths
+            .retain(|&owner, _| self.adapter.active_string_layout(owner, span).is_ok());
+        Ok(())
     }
 
     pub fn outstanding_cleanup_obligations(&self) -> usize {
@@ -286,6 +320,9 @@ impl StringCallTransport {
         &self.events
     }
 }
+
+#[cfg(test)]
+mod length_tests;
 
 #[cfg(test)]
 mod layout_tests;
