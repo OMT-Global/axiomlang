@@ -14,6 +14,7 @@ mod net;
 mod openapi;
 mod dial;
 mod helper;
+mod async_listen;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -36,6 +37,7 @@ pub(super) fn enrich(
     let error = openapi::enrich(error, program, capabilities, package_root, fs_root);
     let error = dial::enrich(error, program, capabilities, package_root, fs_root);
     let error = helper::enrich(error, program, capabilities, package_root, fs_root);
+    let error = async_listen::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
