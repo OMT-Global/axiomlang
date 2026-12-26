@@ -126,6 +126,12 @@ native backend attempts lowering or native execution.
 
 ## Current Status
 
+On Linux x86-64, direct-native Cranelift binaries report stack exhaustion as
+a structured runtime error (`stack overflow`). On macOS arm64, there is no
+equivalent stack-overflow handler. Stack exhaustion can terminate the process
+by signal without a structured runtime diagnostic. A signal alone does not
+establish that stack exhaustion was the cause.
+
 The checked-in contract is partial. Direct-native builds fail closed instead of
 executing unsupported program effects during compilation. Eight rows retain
 compiler-side or denial evidence but no longer claim runtime-positive proof; their
