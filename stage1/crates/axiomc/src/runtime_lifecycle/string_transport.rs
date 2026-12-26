@@ -188,18 +188,21 @@ impl StringCallTransport {
         value: OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
+        // A copy made before resize still names this owner, but its capacity
+        // is only a snapshot. Capture the live layout before invalidating it.
+        let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let moved = self.adapter.move_string_across_call(value.owner, kind, span)?;
         self.events.push(TransportEvent {
             kind,
             from: value.owner,
             to: moved,
             len: value.len,
-            capacity: value.capacity,
+            capacity,
         });
         Ok(OwnedString {
             owner: moved,
             len: value.len,
-            capacity: value.capacity,
+            capacity,
         })
     }
 
@@ -216,11 +219,12 @@ impl StringCallTransport {
         value: &OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
+        let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let owner = self.adapter.clone_value(value.owner, span)?;
         Ok(OwnedString {
             owner,
             len: value.len,
-            capacity: value.capacity,
+            capacity,
         })
     }
 
@@ -282,6 +286,9 @@ impl StringCallTransport {
         &self.events
     }
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod scope_tests;

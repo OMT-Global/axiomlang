@@ -615,6 +615,18 @@ impl LifecycleAdapter {
         self.finish(result, span)
     }
 
+    /// Read only the active allocation's logical byte length, not host capacity.
+    pub(super) fn active_string_layout(
+        &self,
+        owner: OwnerId,
+        span: SourceSpan,
+    ) -> Result<usize, Diagnostic> {
+        self.guard(&["inspection", "allocation"], "string_transport.layout", span)?;
+        self.finish(self.runtime.require_active_owner(owner), span)?;
+        let allocation = self.runtime.owners[&owner].allocation;
+        Ok(self.runtime.allocations[&allocation].bytes.len())
+    }
+
     pub(super) fn move_string_across_call(
         &mut self,
         source: OwnerId,
