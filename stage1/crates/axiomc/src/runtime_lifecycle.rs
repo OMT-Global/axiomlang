@@ -15,6 +15,7 @@
 
 pub mod backend;
 pub mod borrow_view;
+pub mod string_transport;
 
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
