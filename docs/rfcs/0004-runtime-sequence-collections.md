@@ -106,14 +106,60 @@ partial support.
   capacity, and contents remain valid and the failure is an explicit control
   result (`allocation_failed`), never an implicit null-like value or a partial
   append.
-- Growth is deterministic: proposed doubling with checked arithmetic, bounded
-  by explicit element-count and byte limits (`collection_limit` on exhaustion).
-  The exact growth factor and limit values are deferred to #1438; no host
-  allocator policy may leak into observable capacity.
+- Growth is deterministic and checked. Let `required = vec_len(v) + 1` and
+  let `limit` be the declared element-count/byte limit. The growth target is:
+  - Zero capacity: doubling zero stays zero, so the first append MUST NOT use
+    `2 × capacity` as its target. When `vec_capacity(v) == 0`, the target is
+    `max(minimum_capacity, required)`, where `minimum_capacity` is a declared
+    deterministic constant with `minimum_capacity >= 1`. The declared
+    constants must satisfy `minimum_capacity <= limit`. The first successful
+    append therefore always establishes a positive capacity.
+  - Positive capacity: the target is `min(max(2 × capacity, required), limit)`
+    with checked arithmetic. Near the limit, when `2 × capacity` exceeds
+    `limit` (or overflows) but `required <= limit`, growth is clamped to
+    `limit` and the append still succeeds; a fitting append is never rejected
+    merely because doubling would overshoot.
+  - When `required > limit`, the append fails with `collection_limit` before
+    any allocation is attempted.
+  The exact growth factor, `minimum_capacity`, and limit values are deferred
+  to #1438; no host allocator policy may leak into observable capacity.
+- Failure atomicity covers every growth path (first append from zero,
+  clamped near-limit growth, and limit rejection): on `allocation_failed` or
+  `collection_limit` the length, capacity, contents, and mutation generation
+  are unchanged, no element is partially written, the original allocation is
+  retained, and a later retry may succeed. A limit rejection records no
+  allocation effect.
 - `vec_pop(v)` removes and returns the last element as `Option<T>`;
   `vec_clear(v)` drops all elements in reverse index order and resets length
   to zero while retaining capacity. Both discharge cleanup obligations exactly
   once per element.
+
+### Growth fixture expectations
+
+These are pinned future proof obligations for the contract fixtures, not
+claims that any of them executes today. Each row must hold on every supported
+target profile:
+
+- `first_append_from_zero`: after `vec_new` plus one successful `vec_push`,
+  length is 1, capacity equals `max(minimum_capacity, 1)` and is strictly
+  positive, and `vec_get(v, 0)` returns `Some(value)`. The observed capacity
+  is identical across runs and targets for the same declared constants.
+- `zero_doubling_is_not_a_growth_source`: a first append from zero capacity
+  must strictly increase capacity; an implementation that computes `2 × 0`
+  and stays at zero capacity fails this row.
+- `near_limit_clamped_growth`: from a full sequence whose capacity `c`
+  satisfies `2 × c > limit` and `c + 1 <= limit`, `vec_push` succeeds, length
+  becomes `c + 1`, capacity becomes `limit`, and all prior elements are
+  preserved in order.
+- `required_over_limit`: from a sequence with `vec_len(v) == limit`,
+  `vec_push` returns `collection_limit`; length, capacity, contents, and
+  mutation generation are unchanged and no allocation effect is recorded.
+- `first_append_allocation_failure`: when the zero-capacity bootstrap
+  allocation fails, `vec_push` returns `allocation_failed` and the sequence
+  remains empty with length 0 and capacity 0; a later retry may succeed.
+- `clamped_growth_allocation_failure`: when the near-limit growth allocation
+  fails, the original capacity, length, contents, and mutation generation are
+  preserved and the failed element is not observable.
 
 ### Iteration
 
@@ -228,8 +274,9 @@ Runtime sensitivity is proven only by building once and running many times:
    runtime-dependent count).
 3. Negative fixtures: out-of-bounds get/set, allocation failure and limit
    exhaustion preserving prior state, use-after-move, borrow conflicts,
-   mutation during iteration, and cleanup on early/error return. Capability
-   denial fixtures are added only if #1438 makes allocation capability-scoped.
+   mutation during iteration, and cleanup on early/error return, including
+   every row in Growth fixture expectations above. Capability denial fixtures
+   are added only if #1438 makes allocation capability-scoped.
 4. Compiler-scale evidence: the diagnostics-distance and compiler-scale
    fixtures ([#1427](https://github.com/OMT-Global/axiomlang/issues/1427))
    consume the new surface instead of fixed-capacity or statically known
@@ -334,8 +381,8 @@ against them until the owning issues resolve:
   mutation and its interaction with sequence storage. DEFERRED.
 - [#1438](https://github.com/OMT-Global/axiomlang/issues/1438): allocation
   failure model details, unsized moves, recursive owned cleanup and
-  unwind/cancellation storage, exact growth factor and element/byte limits,
-  and whether allocation is capability-scoped. DEFERRED.
+  unwind/cancellation storage, exact growth factor, `minimum_capacity`, and
+  element/byte limits, and whether allocation is capability-scoped. DEFERRED.
 - [#1437](https://github.com/OMT-Global/axiomlang/issues/1437): the accepted
   executable MIR/lifecycle operation contract that freezes the feature-id
   vocabulary and the executable-MIR slice extension. DEFERRED.
