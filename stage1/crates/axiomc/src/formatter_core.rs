@@ -96,7 +96,7 @@ struct Lexeme<'a> {
 }
 
 fn format_code_line(line: &str) -> String {
-    if line.starts_with('#') || line.starts_with("//") {
+    if line.starts_with("//") {
         return line.to_string();
     }
     let (code, comment) = split_comment(line);
@@ -133,9 +133,7 @@ fn split_comment(line: &str) -> (&str, Option<&str>) {
             }
         } else if matches!(character, '"' | '\'') {
             quote = Some(character);
-        } else if character == '#'
-            || (character == '/' && chars.peek().is_some_and(|(_, next)| *next == '/'))
-        {
+        } else if character == '/' && chars.peek().is_some_and(|(_, next)| *next == '/') {
             return (&line[..index], Some(&line[index..]));
         }
     }
@@ -369,7 +367,7 @@ fn import_block(lines: &[String], start: usize) -> Option<(usize, usize)> {
 
 fn is_comment(line: &str) -> bool {
     let trimmed = line.trim_start();
-    trimmed.starts_with('#') || trimmed.starts_with("//")
+    trimmed.starts_with("//")
 }
 
 fn is_import(line: &str) -> bool {
