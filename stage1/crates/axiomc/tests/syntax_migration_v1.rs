@@ -5,6 +5,11 @@ use axiomc::syntax::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+// #1783: the formatter `#`-comment CLI checks live in this target, not the
+// standalone formatter_cli target, so PR-fast's Full Lib Suite covers them.
+#[path = "syntax_migration_v1/formatter_hash_comments.rs"]
+mod formatter_hash_comments;
+
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../compiler-contracts/fixtures/syntax-migration-v1")
