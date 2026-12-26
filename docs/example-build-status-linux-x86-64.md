@@ -21,8 +21,11 @@ runtime proof; `blocked (runtime_lowering_required)` is a known fail-closed reje
 | openapi_service | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
 | outcomes | bounded static output (not runtime proof) | bounded_static_output | bounded_static_output |
 | packages | direct native | direct_native_runtime | direct_native_runtime |
+| packages/deps/core | direct native | direct_native_runtime | direct_native_runtime |
 | policy_bundle_service | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
 | proof_cli | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
+| proof_cli/deps/core | bounded static output (not runtime proof) | bounded_static_output | bounded_static_output |
+| proof_cli/deps/ui | direct native | direct_native_runtime | direct_native_runtime |
 | proof_http_service | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
 | proof_worker | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
 | property_smoke | direct native | direct_native_runtime | direct_native_runtime |
@@ -69,4 +72,8 @@ runtime proof; `blocked (runtime_lowering_required)` is a known fail-closed reje
 | terraform_runtime_service | blocked (runtime_lowering_required) | not_produced | runtime_lowering_required |
 | tuples | bounded static output (not runtime proof) | bounded_static_output | bounded_static_output |
 | workspace | direct native | direct_native_runtime | direct_native_runtime |
+| workspace/members/core | direct native | direct_native_runtime | direct_native_runtime |
+| workspace/members/util | direct native | direct_native_runtime | direct_native_runtime |
 | workspace_only | direct native | direct_native_runtime | direct_native_runtime |
+| workspace_only/members/app | direct native | direct_native_runtime | direct_native_runtime |
+| workspace_only/members/core | direct native | direct_native_runtime | direct_native_runtime |
