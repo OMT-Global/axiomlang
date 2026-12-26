@@ -615,6 +615,17 @@ impl LifecycleAdapter {
         self.finish(result, span)
     }
 
+    pub(super) fn move_string_across_call(
+        &mut self,
+        source: OwnerId,
+        kind: super::string_transport::TransferKind,
+        span: SourceSpan,
+    ) -> Result<OwnerId, Diagnostic> {
+        self.guard(&["move"], "move", span)?;
+        let result = self.runtime.move_string_across_call(source, kind);
+        self.finish(result, span)
+    }
+
     pub fn attach_child(
         &mut self,
         parent: OwnerId,
