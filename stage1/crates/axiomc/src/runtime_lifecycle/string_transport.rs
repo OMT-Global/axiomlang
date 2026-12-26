@@ -17,6 +17,8 @@
 //! the #1426 ABI contract rows, the #1437 executable-MIR freeze, and the
 //! governed gate updates land. No `runtime_complete` claim is made here.
 
+pub mod aggregate;
+
 use super::backend::{BackendLifecycleDeclaration, LifecycleAdapter};
 use super::{
     BorrowId, BorrowMode, ExitReason, LifecycleError, LifecycleInspection, LifecycleRuntime,
