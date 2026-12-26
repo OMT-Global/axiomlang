@@ -1,5 +1,9 @@
 #[path = "support/fs_read_once_cli.rs"]
 mod fs_read_once_cli;
+// #1582: the fs metadata type-checking checks build and run native binaries,
+// so they live in this target, which PR-fast's Full Lib Suite runs by name.
+#[path = "support/fs_metadata_type_checking.rs"]
+mod fs_metadata_type_checking;
 
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
