@@ -46,6 +46,7 @@ use host_cli::lower_i64_top_level_runtime_stmts;
 mod compilation_mode;
 mod native_statement_diagnostic;
 mod native_helper_failure;
+mod native_preview;
 mod owned_projections;
 mod static_output_purity;
 use owned_projections::{
@@ -55,6 +56,7 @@ use owned_projections::{
 pub use compilation_mode::CraneliftCompilationMode;
 use compilation_mode::{direct_native_mode, known_value_fold_call, runtime_lowering_required};
 use static_output_purity::allows_static_output_evaluation;
+pub(crate) use native_preview::preview_native;
 
 const SPIKE_PACKAGE_ROOT_BINDING: &str = "$axiom_package_root";
 const SPIKE_FS_ROOT_BINDING: &str = "$axiom_fs_root";
@@ -441,53 +443,31 @@ fn compile_cranelift_selected(
     target: Option<&str>,
     debug: bool,
 ) -> Result<CraneliftCompilationMode, Diagnostic> {
-    if target.is_some_and(|target| !crate::doctor::target_support::is_host_target(target)) {
-        return Err(unsupported(
-            "the cranelift backend spike currently supports only the exact host target",
-        ));
-    }
-    I64_DEBUG_BUILD.with(|flag| flag.set(debug));
-    if let Some(lowered) = lower_i64_exit_program(program, capabilities, package_root, fs_root) {
-        axiomc_backend_cranelift::compile_i64_exit_program(lowered, object_path, binary_path)
+    match native_preview::select_native_lowering(
+        program, capabilities, package_root, fs_root, target, debug,
+    )? {
+        native_preview::NativeSelection::DirectNative { lowered, mode } => {
+            axiomc_backend_cranelift::compile_i64_exit_program(lowered, object_path, binary_path)
+                .map_err(|err| {
+                    Diagnostic::new("build", err.to_string())
+                        .with_path(object_path.display().to_string())
+                })?;
+            Ok(mode)
+        }
+        native_preview::NativeSelection::BoundedStaticCandidate => {
+            let output = collect_output_program(program, capabilities, package_root, fs_root, None)?;
+            axiomc_backend_cranelift::compile_output_lines_with_exit_code(
+                &output.lines,
+                output.exit_code,
+                object_path,
+                binary_path,
+            )
             .map_err(|err| {
-                Diagnostic::new("build", err.to_string())
-                    .with_path(object_path.display().to_string())
+                Diagnostic::new("build", err.to_string()).with_path(object_path.display().to_string())
             })?;
-        return Ok(direct_native_mode(program));
+            Ok(CraneliftCompilationMode::BoundedStaticOutput)
+        }
     }
-    if let Some(lowered) =
-        lower_i64_top_level_output_program(program, capabilities, package_root, fs_root)
-    {
-        axiomc_backend_cranelift::compile_i64_exit_program(lowered, object_path, binary_path)
-            .map_err(|err| {
-                Diagnostic::new("build", err.to_string())
-                    .with_path(object_path.display().to_string())
-            })?;
-        return Ok(direct_native_mode(program));
-    }
-    if program.stmts.is_empty()
-        && program
-            .functions
-            .iter()
-            .any(|function| function.source_name == "main" && function.params.is_empty())
-    {
-        return Err(runtime_lowering_required());
-    }
-    if !allows_static_output_evaluation(program, capabilities) {
-        return Err(static_output_purity::recursive_call_rejection(program, capabilities)
-            .unwrap_or_else(runtime_lowering_required));
-    }
-    let output = collect_output_program(program, capabilities, package_root, fs_root, None)?;
-    axiomc_backend_cranelift::compile_output_lines_with_exit_code(
-        &output.lines,
-        output.exit_code,
-        object_path,
-        binary_path,
-    )
-    .map_err(|err| {
-        Diagnostic::new("build", err.to_string()).with_path(object_path.display().to_string())
-    })?;
-    Ok(CraneliftCompilationMode::BoundedStaticOutput)
 }
 
 fn program_uses_known_value_folds(program: &Program) -> bool {

@@ -454,6 +454,14 @@
         "warnings"
       ],
       "properties": {
+        "lowering_preview": {
+          "type": "string",
+          "enum": [
+            "direct_native_runtime",
+            "direct_native_runtime_with_static_folds",
+            "bounded_static_output_candidate"
+          ]
+        },
         "manifest": {
           "$ref": "#/$defs/path"
         },
