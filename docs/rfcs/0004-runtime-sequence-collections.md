@@ -19,9 +19,15 @@ precedent, and it records the schema and stdlib deltas an implementation must
 make. It does not freeze the contract: the unresolved
 [#1426](https://github.com/OMT-Global/axiomlang/issues/1426) string/slice ABI
 and [#1438](https://github.com/OMT-Global/axiomlang/issues/1438)
-allocation/ownership decisions are explicitly deferred below, and the
-[#1437](https://github.com/OMT-Global/axiomlang/issues/1437) executable
-MIR/lifecycle operation contract must be accepted before this surface freezes.
+allocation/ownership decisions are explicitly deferred below, alongside the
+open [#1439](https://github.com/OMT-Global/axiomlang/issues/1439),
+[#1442](https://github.com/OMT-Global/axiomlang/issues/1442), and
+[#1476](https://github.com/OMT-Global/axiomlang/issues/1476) scopes.
+[#1437](https://github.com/OMT-Global/axiomlang/issues/1437) is closed with the
+accepted [Semantic MIR v1](../semantic-mir-v1.md) contract; that acceptance
+covers neither the proposed sequence feature ids nor a wider executable MIR v0
+inspection slice, so this surface still depends on the open decisions above
+before it can freeze.
 
 ## Motivation
 
@@ -65,25 +71,45 @@ reason.
 
 ### Minimum element scope
 
-The first contract slice covers sequences of copyable scalar elements (`int`,
-`bool`) — the shapes needed for DP scratch rows, worklists of scalar ids, and
-capacity/bounds fixtures. Non-Copy element storage, borrowed non-Copy element
-access, and values crossing calls/returns are deferred to the #1426/#1438/#1439
-decisions listed under Open Questions. A backend must fail closed with
+The proposed first contract slice covers sequences of copyable scalar elements
+(`int`, `bool`) — the shapes needed for DP scratch rows, worklists of scalar
+ids, and capacity/bounds fixtures. This is a proposed starting scope, not a
+frozen or accepted boundary: non-Copy element storage and general aggregate
+layout/cross-call ABI remain
+[#1439](https://github.com/OMT-Global/axiomlang/issues/1439), borrowed non-Copy
+element access and string/slice interaction remain
+[#1426](https://github.com/OMT-Global/axiomlang/issues/1426), allocation and
+ownership details remain
+[#1438](https://github.com/OMT-Global/axiomlang/issues/1438), the iteration
+protocol remains [#1442](https://github.com/OMT-Global/axiomlang/issues/1442),
+and associative collections remain
+[#1476](https://github.com/OMT-Global/axiomlang/issues/1476) — all open and
+listed under Non-Goals / Open Questions. A backend must fail closed with
 `backend.runtime_lowering_required` for deferred shapes rather than claim
 partial support.
 
 ### Construction, length, and capacity
 
-- `vec_new<T>()` creates an empty owned sequence with zero length and zero
-  capacity. `vec_with_capacity<T>(n)` requests capacity for `n` elements; `n`
-  is a runtime value and the request is a checked allocation effect.
+- `vec_new<T>()` creates a vacant owned sequence with zero length and zero
+  capacity and NO backing allocation: backing storage is allocated only when
+  first needed (the first append from zero, or an explicit capacity request).
+  The vacant sequence still carries exactly one logical cleanup obligation
+  (ownership of the sequence), distinct from any backing-allocation cleanup.
+- `vec_with_capacity<T>(n)` requests capacity for `n` elements; `n` is a
+  runtime value and the request is a checked allocation effect that may
+  establish backing storage. A zero request leaves the sequence vacant.
 - `vec_len(v)` and `vec_capacity(v)` return the current element count and
   allocated element capacity. Capacity is an observable contract value, not a
-  host detail: growth must be deterministic and inspectable.
-- Construction records an allocation effect and value origin in inspection
-  (see below). A compile-time-known size does not exempt the operation from
-  runtime lowering; static evidence cannot satisfy this contract.
+  host detail: growth must be deterministic and inspectable. A vacant sequence
+  reports capacity 0 and has no backing allocation to inspect.
+- Construction records the construction kind and value origin in inspection
+  (see below); a backing allocation effect is recorded only when backing
+  storage is actually allocated, not for a vacant `vec_new`. Logical cleanup
+  (discharging the ownership/element obligation exactly once) is distinct from
+  backing cleanup (releasing the backing allocation, if any): a vacant
+  sequence discharges its logical obligation without a backing release. A
+  compile-time-known size does not exempt the operation from runtime lowering;
+  static evidence cannot satisfy this contract.
 
 ### Indexing and mutation
 
@@ -106,8 +132,15 @@ partial support.
   capacity, and contents remain valid and the failure is an explicit control
   result (`allocation_failed`), never an implicit null-like value or a partial
   append.
-- Growth is deterministic and checked. Let `required = vec_len(v) + 1` and
-  let `limit` be the declared element-count/byte limit. The growth target is:
+- Growth is deterministic and checked, and its units are explicit. The
+  declared budgets are an element-count limit `element_limit` (elements) and a
+  byte budget `byte_limit` (bytes); they are distinct constraints. With a
+  per-element byte width `element_byte_width >= 1`, the effective element limit
+  is `limit = min(element_limit, byte_limit / element_byte_width)` (checked
+  division), expressed in ELEMENT units. All growth arithmetic below is in
+  element units against `limit`; the byte budget is separately enforced as
+  `capacity × element_byte_width <= byte_limit` (checked multiplication). Let
+  `required = vec_len(v) + 1` (elements). The growth target is:
   - Zero capacity: doubling zero stays zero, so the first append MUST NOT use
     `2 × capacity` as its target. When `vec_capacity(v) == 0`, the target is
     `max(minimum_capacity, required)`, where `minimum_capacity` is a declared
@@ -121,8 +154,10 @@ partial support.
     merely because doubling would overshoot.
   - When `required > limit`, the append fails with `collection_limit` before
     any allocation is attempted.
-  The exact growth factor, `minimum_capacity`, and limit values are deferred
-  to #1438; no host allocator policy may leak into observable capacity.
+  The exact growth factor, `minimum_capacity`, `element_limit`, `byte_limit`,
+  and `element_byte_width` values are deferred to #1438; this RFC fixes only
+  the units and the checked relationships, not the open values, and no host
+  allocator policy may leak into observable capacity.
 - Failure atomicity covers every growth path (first append from zero,
   clamped near-limit growth, and limit rejection): on `allocation_failed` or
   `collection_limit` the length, capacity, contents, and mutation generation
@@ -167,8 +202,13 @@ Iteration reconciles with [Iteration and Loop Control v1](../iteration-control-v
 sequences iterate in ascending index order; the iterable source is evaluated
 exactly once before iterator creation; `next` yields `Some(item)` or permanent
 `None`; iterator drop releases remaining obligations exactly once. A mutation
-generation guards iterators: any mutation after iterator creation fails closed
-with `concurrent_collection_mutation`, matching the associative v1 vocabulary.
+generation guards iterators: any element or structural mutation after iterator
+creation fails closed with `concurrent_collection_mutation`, matching the
+associative v1 vocabulary. While a shared iterator is live — including an empty
+or exhausted-but-not-dropped iterator — a move or drop of the source is also
+rejected before any state change (`borrow_violation` /
+`concurrent_collection_mutation`); shared reads (`vec_get` copies) remain
+permitted. These restrictions lift only when the iterator is dropped.
 Until the #1442 protocol is implemented, `while` + index remains the executable
 form and `for` over sequences must keep failing closed.
 
@@ -177,10 +217,22 @@ form and `for` over sequences must keep failing closed.
 The [Runtime Lifecycle ABI v1](../runtime-lifecycle-abi-v1.md) rules apply
 without weakening:
 
-- A sequence is `owned` with exactly one cleanup obligation. `move` transfers
-  the obligation and invalidates the source (`use_after_move` on later use).
-  `copy` is invalid for sequences; `clone` creates an independent owned
-  sequence with its own obligation, cloning elements per their declared type.
+- A sequence is `owned` with exactly one logical cleanup obligation, present
+  even when the sequence is vacant (no backing allocation). A successful `move`
+  — including a move of a vacant zero-capacity sequence — transfers that
+  obligation together with all declared constraints/limits (`element_limit`,
+  `byte_limit`, `minimum_capacity`, growth policy), the mutation generation,
+  and the value origin to the destination, leaving exactly one obligation at
+  the destination and none at the source; a vacant move creates no backing
+  allocation. The source enters a distinct fail-closed moved-from state:
+  later use, re-move, drop, iteration, or mutation of the source fails with
+  `use_after_move`. A failed move (active shared/mutable borrow, a live
+  iterator including empty or exhausted, or an already moved-from/dropped
+  source) is atomic: the source, its constraints/limits, borrow/iterator
+  tokens, and cleanup obligations are preserved unchanged, with no partial
+  transfer. `copy` is invalid for sequences; `clone` creates an independent
+  owned sequence with its own obligation, cloning elements per their declared
+  type.
 - A mutable borrow is exclusive for its lexical extent: no move, drop, or
   conflicting borrow is valid until it ends (`borrow_violation`). Shared
   borrows permit `vec_get` copies only while the borrow is live.
@@ -217,16 +269,19 @@ or Rust type names. This mirrors the associative v1 inspection obligations.
 [Semantic MIR v1](../semantic-mir-v1.md) already supplies the needed nodes:
 aggregate construction, index places/projections, moves/borrows with extent
 ids, explicit drop/defer scopes, and effect metadata. Sequence operations map
-onto declared MIR feature ids (proposed vocabulary:
-`collection.sequence.construct`, `.len`, `.capacity`, `.get`, `.set`, `.push`,
-`.pop`, `.clear`, `.clone`, `.drop`, `.iter`); a target that has not declared a
-feature returns `backend.unsupported_mir_feature` with the feature id, node id,
-and span. The [executable MIR v0](../executable-mir-v0.md) inspection slice
-remains scalar-only and must keep rejecting sequence programs with
-`executable_mir.unsupported` until a later accepted slice extends it; the
-#1437 operation contract owns that freeze. The legacy typed-MIR projection
-([stage1 MIR contract](../stage1-mir-contract.md)) gains no new semantics from
-this RFC.
+onto declared MIR feature ids (proposed vocabulary, NOT accepted by Semantic
+MIR v1: `collection.sequence.construct`, `.len`, `.capacity`, `.get`, `.set`,
+`.push`, `.pop`, `.clear`, `.clone`, `.drop`, `.iter`); a target that has not
+declared a feature returns `backend.unsupported_mir_feature` with the feature
+id, node id, and span. [Semantic MIR v1](../semantic-mir-v1.md) is accepted
+(#1437 closed), but it accepts neither these proposed sequence feature ids nor
+a wider executable MIR v0 inspection slice. The
+[executable MIR v0](../executable-mir-v0.md) inspection slice therefore remains
+scalar-only and must keep rejecting sequence programs with
+`executable_mir.unsupported` until a later accepted slice extends it; that
+extension is future work, not something #1437's closure grants. The legacy
+typed-MIR projection ([stage1 MIR contract](../stage1-mir-contract.md)) gains
+no new semantics from this RFC.
 
 ### Proposed schema delta (explicit; not added by this RFC)
 
@@ -322,13 +377,17 @@ returns `None` rather than panicking.
 ## Implementation Plan
 
 No implementation lands with this RFC. Later slices, each gated on the accepted
-#1437/#1438 contracts: parser/checker surface for `Vec<T>` and the helper
-calls; HIR ownership analysis for sequence move/borrow/clone; Semantic MIR
-feature declarations and lowering; Cranelift runtime intrinsics over the
-`runtime_lifecycle.rs` state machine (checked allocate/resize, recursive
-cleanup); stdlib module rows and catalog/ledger parity; the contract
-schema/snapshot/checker pair; conformance and direct-native ABI fixtures;
-docs and readiness updates only at `runtime_complete`.
+[Semantic MIR v1](../semantic-mir-v1.md) contract (#1437 closed) and the
+still-open #1438 allocation/ownership decisions (with #1426/#1439/#1442 as
+applicable); the proposed sequence feature ids and any executable MIR v0
+inspection extension require their own future accepted slices: parser/checker
+surface for `Vec<T>` and the helper calls; HIR ownership analysis for sequence
+move/borrow/clone; Semantic MIR feature declarations and lowering; Cranelift
+runtime intrinsics over the `runtime_lifecycle.rs` state machine (checked
+allocate/resize, recursive cleanup); stdlib module rows and catalog/ledger
+parity; the contract schema/snapshot/checker pair; conformance and
+direct-native ABI fixtures; docs and readiness updates only at
+`runtime_complete`.
 
 ## Validation
 
@@ -383,9 +442,13 @@ against them until the owning issues resolve:
   failure model details, unsized moves, recursive owned cleanup and
   unwind/cancellation storage, exact growth factor, `minimum_capacity`, and
   element/byte limits, and whether allocation is capability-scoped. DEFERRED.
-- [#1437](https://github.com/OMT-Global/axiomlang/issues/1437): the accepted
-  executable MIR/lifecycle operation contract that freezes the feature-id
-  vocabulary and the executable-MIR slice extension. DEFERRED.
+- [#1437](https://github.com/OMT-Global/axiomlang/issues/1437): CLOSED with the
+  accepted [Semantic MIR v1](../semantic-mir-v1.md) contract. That acceptance
+  does NOT accept the proposed sequence feature-id vocabulary or a wider
+  executable MIR v0 inspection slice; both remain future work requiring their
+  own accepted slices, not deferred open decisions. The open governing
+  decisions remain #1426, #1438, #1439, #1442, and #1476 (see Non-Goals); this
+  RFC freezes none of them.
 - Surface naming (`Vec<T>` vs `Seq<T>`) and free-function vs method spelling:
   review decision, no implementation impact until frozen.
 - Whether `vec_with_capacity` should reject (rather than clamp) requests above
