@@ -42,6 +42,16 @@ pub struct BorrowView<'a> {
     length: usize,
 }
 
+// Formatting a view must not reveal the runtime's other allocations or bytes.
+impl std::fmt::Debug for BorrowView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BorrowView")
+            .field("start", &self.start)
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> BorrowView<'a> {
     /// Construct a view over a strict subrange of an active borrow. Resolves the owner
     /// strictly from the borrow record, reuses the active-owner check, and validates

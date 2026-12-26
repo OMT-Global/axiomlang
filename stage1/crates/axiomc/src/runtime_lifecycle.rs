@@ -428,24 +428,8 @@ impl LifecycleRuntime {
         let record = self
             .borrows
             .get(&borrow)
-            .copied()
             .ok_or(LifecycleError::UnknownBorrow(borrow))?;
-        let owner = record.owner;
-        self.require_active_owner(owner)?;
-        let allocation = self.owner(owner)?.allocation;
-        let storage = &self
-            .allocations
-            .get(&allocation)
-            .expect("active owner must have an allocation")
-            .bytes;
-        let end = offset.saturating_add(length);
-        if end > storage.len() {
-            return Err(LifecycleError::AllocationFailure {
-                requested: end,
-                limit: storage.len(),
-            });
-        }
-        Ok(storage[offset..end].to_vec())
+        self.read(record.owner, offset, length)
     }
 
     pub fn read(
