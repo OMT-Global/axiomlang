@@ -82,7 +82,7 @@ pub(super) fn enrich(
         if accepted(&probe) { continue; }
         // Every preceding top-level prefix was accepted. This proves the whole
         // current match declined, not a call token or an uninspected arm body.
-        let site = if let Stmt::Match { span, .. } = stmt { Site { stmt, span: *span, kind: "match" } } else {
+        let site = if let Stmt::Match { span, .. } = stmt { Site { stmt, span: *span, kind: "match", in_loop: false } } else {
             let Some(site) = locate(program, &program.stmts[..=index], &mut Vec::new(), &mut probes, &mut |probe| accepted(probe)) else {
                 return error;
             };
