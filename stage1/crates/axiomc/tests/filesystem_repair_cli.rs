@@ -51,7 +51,7 @@ fn stdlib_fs_guard_has_specific_structured_repair_without_schema_or_span_change(
 fn same_code_non_filesystem_failure_keeps_generic_structured_repair() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path(), false,
-        "let xs: [int] = [5, 6, 7]\nlet i: int = 0\nlet t: int = 0\nwhile i < 3 {\n    t = t + xs[i]\n    i = i + 1\n}\nprint t\n");
+        "let i: int = 0\nlet s: string = \"\"\nwhile i < 3 {\n    s = \"a\"\n    i = i + 1\n}\nprint s\n");
     let json = build(dir.path());
     assert_eq!(json["error"]["repair"], serde_json::json!({
         "action": "rerun_command",
