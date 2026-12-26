@@ -199,6 +199,19 @@ human-readable streaming behavior. `axiomc test --json` likewise reports the
 selected backend and keeps per-case generated-Rust artifact paths optional so
 direct-native test runs can report only their native binaries.
 
+When you pipe input to `axiomc run --json` or redirect stdin from a file,
+the program reads that input directly. For example, this passes five bytes.
+
+```sh
+printf 'hello' | axiomc run ./my-project --json
+```
+
+The selected backend's [stdin limits](direct-native-runtime-abi-v0.md) still
+apply. Close the pipe after writing so a program reading to EOF can complete.
+The JSON report captures stdout and stderr separately. If stdin is a terminal,
+the program receives EOF because the report hides prompts until the program
+exits. Use plain `axiomc run` for an interactive session.
+
 When the native binary is killed by a signal on Unix (for example `SIGSEGV`
 from native stack exhaustion), `axiomc run` writes one line to its own stderr naming the
 signal, such as `run: <binary> was terminated by SIGSEGV (11); exit code 139`,
