@@ -1,21 +1,13 @@
-//! Owned-string call/return transport slice (#1426) over the accepted
-//! Runtime Lifecycle ABI v1 adapter.
+//! Reference implementation of owned-string calls and returns (#1426).
 //!
-//! This is the first testable transport slice: an owned runtime string is a
-//! symbolic lifecycle allocation plus contract length/capacity values, and
-//! every call boundary is a REAL `move` through the declaration-gated
-//! adapter — the source owner is invalidated, the cleanup obligation
-//! transfers, and returns move the obligation back to the caller. There is
-//! no fake passthrough: parameter/return transfers produce fresh owner
-//! tokens recorded as symbolic transport events.
+//! A string has a symbolic lifecycle allocation and a logical byte count.
+//! Passing or returning it moves ownership and cleanup responsibility
+//! between adjacent call frames. The source token becomes invalid; a
+//! transfer event records the new token and the current allocation layout.
 //!
-//! Scope discipline: this module composes only accepted lifecycle primitives
-//! (allocate/write/read/move/clone/borrow/drop/resize/scope-exit) and invents
-//! no ownership, cleanup, or failure semantics. It is deliberately NOT wired
-//! into any backend build path: the compiler keeps failing closed with
-//! `backend.runtime_lowering_required` for string-parameter programs until
-//! the #1426 ABI contract rows, the #1437 executable-MIR freeze, and the
-//! governed gate updates land. No `runtime_complete` claim is made here.
+//! This module exercises Runtime Lifecycle ABI v1. It is not connected to
+//! native code generation and does not change the compiler's diagnostics
+//! for unsupported string calls or the runtime readiness level.
 
 use super::backend::{BackendLifecycleDeclaration, LifecycleAdapter};
 use super::{
