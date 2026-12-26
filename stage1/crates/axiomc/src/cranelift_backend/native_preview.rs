@@ -69,7 +69,10 @@ pub(crate) fn preview_native(
     let selected =
         select_native_lowering(program, capabilities, package_root, fs_root, None, false);
     I64_DEBUG_BUILD.with(|flag| flag.set(previous));
-    match selected? {
+    let selection = selected.map_err(|error| {
+        native_statement_diagnostic::enrich(error, program, capabilities, package_root, fs_root)
+    })?;
+    match selection {
         NativeSelection::DirectNative { mode, .. } => Ok(match mode {
             CraneliftCompilationMode::DirectNativeRuntime => "direct_native_runtime",
             CraneliftCompilationMode::DirectNativeRuntimeWithStaticFolds => {

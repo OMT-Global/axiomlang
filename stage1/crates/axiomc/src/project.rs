@@ -635,58 +635,9 @@ pub fn check_project_with_options(
     check_project_with_graph(&project_root, &graph, options)
 }
 
-fn check_project_with_graph(
-    project_root: &Path,
-    graph: &PackageGraph,
-    options: &CheckOptions,
-) -> Result<CheckOutput, Diagnostic> {
-    validate_workspace_root_lockfile(graph, project_root)?;
-    let mut packages = Vec::new();
-    for package_root in workspace_package_roots(graph, project_root, options.package.as_deref())? {
-        let analyzed =
-            analyze_package_with_macro_limit(graph, &package_root, options.macro_recursion_limit)?;
-        let exports = if options.include_exports {
-            public_api_exports(&analyzed.modules, &package_root)
-        } else {
-            Vec::new()
-        };
-        let debug_symbols = options
-            .include_debug_symbols
-            .then(|| debug_symbol_table(&analyzed.modules, &package_root));
-        let macro_expansions = macro_expansions_for_package(&analyzed.modules, &package_root);
-        packages.push(CheckedPackage {
-            package_root: package_root.display().to_string(),
-            manifest: manifest_path(&package_root).display().to_string(),
-            entry: analyzed.entry_path.display().to_string(),
-            statement_count: analyzed.mir.statement_count(),
-            capabilities: capability_descriptors(&analyzed.manifest.capabilities),
-            warnings: analyzed.manifest.capabilities.warnings(),
-            exports,
-            debug_symbols,
-            macro_expansions,
-        });
-    }
-    let root = packages.first().cloned().ok_or_else(|| {
-        Diagnostic::new(
-            "manifest",
-            format!(
-                "internal error: no packages discovered for {}",
-                project_root.display()
-            ),
-        )
-    })?;
-    Ok(CheckOutput {
-        manifest: root.manifest,
-        entry: root.entry,
-        statement_count: root.statement_count,
-        capabilities: root.capabilities,
-        warnings: root.warnings,
-        exports: root.exports,
-        debug_symbols: root.debug_symbols,
-        macro_expansions: root.macro_expansions,
-        packages,
-    })
-}
+mod check;
+use check::check_project_with_graph;
+pub use check::check_project_with_lowering_preview;
 
 /// Return the public documentation surface after the package has passed the
 /// same semantic analysis as `axiomc check`.  Documentation renderers must use
