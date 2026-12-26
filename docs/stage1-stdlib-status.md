@@ -5,7 +5,10 @@
 This page maps historical phase-c roadmap issues to the current compiler-owned
 stdlib inventory. Issue numbers are historical evidence, not live issue-state
 or production-qualification claims. The checked capability ledger owns the
-current 34-module and 301-exported-function inventory.
+current 34-module and 301-exported-function inventory. Catalog availability does
+not imply runtime support or a successful example build; see
+[example package build status](build-lowering-evidence.md#example-package-build-status)
+for per-package evidence.
 
 ## Landed bootstrap floor
 

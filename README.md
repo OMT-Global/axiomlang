@@ -14,7 +14,11 @@ The supported toolchain today is the Rust bootstrap compiler in `stage1/`.
 Native artifacts can execute runtime lowering or replay bounded static output;
 unsupported runtime shapes fail closed. See the canonical
 [execution-mode matrix](docs/build-lowering-evidence.md#execution-mode-matrix)
-for examples and the JSON fields that distinguish those outcomes.
+for examples and the JSON fields that distinguish those outcomes. Per-package
+example build outcomes are tracked in
+[example package build status](docs/build-lowering-evidence.md#example-package-build-status);
+catalog or capability availability does not imply runtime support or a successful
+example build.
 
 Python `stage0` and its bytecode VM are not supported execution paths; see
 [docs/python-exit-vm-disposition.md](docs/python-exit-vm-disposition.md) and

@@ -65,3 +65,46 @@ Validate the schema and deterministic success/failure fixtures with:
 ```sh
 cargo test --manifest-path stage1/Cargo.toml -p axiomc --test json_command_fixtures
 ```
+
+## Example package build status
+
+`scripts/ci/render-example-build-status.py` builds every `stage1/examples`
+package with offline locked Cranelift `build --json` in an isolated temporary
+copy and renders a deterministic Markdown table for the current native target.
+It classifies each package from the actual envelope as direct native (including
+the hybrid `direct_native_runtime_with_static_folds` mode), bounded static
+output (not runtime proof), or blocked (`runtime_lowering_required`), and never
+executes the emitted binaries. A catalog entry or capability availability does
+not imply runtime support or a successful example build; the per-package outcome
+is the evidence. The table fails closed on unknown or infrastructure errors
+rather than absorbing them as rows.
+
+The measured Linux output is
+[example-build-status-linux-x86-64.md](example-build-status-linux-x86-64.md)
+(deferred: supplied in the combined tree, not generated here). Per
+[Target Support v1](target-support-v1.md), only `x86_64-unknown-linux-gnu` is
+measured here; `aarch64-apple-darwin` (macOS arm64) requires separate qualified
+exact-host evidence. This is not a cross-target or release qualification, and
+the generator is not asserted to be wired into CI.
+
+### Usage
+
+Offline regeneration (explicit local compiler; no network, no binary execution):
+
+```sh
+python3 scripts/ci/render-example-build-status.py \
+  --compiler <path-to-axiomc> --root . \
+  --output docs/example-build-status-linux-x86-64.md
+```
+
+Read-only comparison against a prior table (never modifies it):
+
+```sh
+python3 scripts/ci/render-example-build-status.py \
+  --compiler <path-to-axiomc> --root . \
+  --compare docs/example-build-status-linux-x86-64.md
+```
+
+`--target <triple>` optionally pins the expected native target; a mismatch fails
+closed. Offline unit tests:
+`python3 scripts/ci/test-render-example-build-status.py`.
