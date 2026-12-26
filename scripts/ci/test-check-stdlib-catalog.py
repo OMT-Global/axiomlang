@@ -172,6 +172,22 @@ with tempfile.TemporaryDirectory() as directory:
         authority["modules"][0]["binding_namespace"] += f"/{segment}/module"
         require_authority_rejected(root, authority, "stdlib authority accepted a relative provider namespace segment", "invalid authority provider namespace segment")
 
+    table = "const STDLIB_SOURCES: &[(&str, &str)] = &["
+    duplicate = '("time.ax", "pub fn now_ms(): int { return 7 }"),'
+    # The compiler selects the first entry, including one on the same line as the header.
+    require_source_rejected(
+        root,
+        "stage1/crates/axiomc/src/stdlib.rs",
+        lambda source: source.replace(table, table + duplicate, 1),
+        "stdlib checker ignored a shadowing inline module",
+        "duplicate embedded stdlib module: time.ax",
+    )
+    require_source_accepted(
+        root,
+        "stage1/crates/axiomc/src/stdlib.rs",
+        lambda source: source.replace(table, table + "\n    /*\n    " + duplicate + "\n    */", 1),
+        "stdlib checker counted a commented-out module",
+    )
     require_source_rejected(
         root,
         "stage1/crates/axiomc/src/stdlib.rs",
