@@ -7,6 +7,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[cfg(all(unix, feature = "run-native-tests"))]
+#[path = "support/stdin_scalar_limit.rs"]
+mod stdin_scalar_limit;
+
 fn assert_runtime_lowering_required(output: &Output, label: &str) {
     assert!(
         !output.status.success(),
