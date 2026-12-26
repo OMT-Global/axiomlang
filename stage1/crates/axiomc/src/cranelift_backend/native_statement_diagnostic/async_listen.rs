@@ -60,7 +60,7 @@ fn admitted(stmt: &Stmt, program: &Program, budget: &mut usize) -> bool {
 fn admitted_function(function: &Function) -> bool {
     if function.is_extern || function.is_property { return false; }
     if function.path == "<stdlib>/async.ax" || function.path == "<stdlib>/async_net.ax" { return true; }
-    function.is_async
+    function.is_async && !function.path.starts_with("<stdlib>")
 }
 
 pub(super) fn enrich(

@@ -235,3 +235,19 @@ fn real_async_tcp_example_declines_and_listen_binding_is_located() {
     assert!(d.message.contains("resolved stdlib async `listen` result binding declined"));
     assert_eq!(d.repair.unwrap().action, "edit_source");
 }
+
+#[test]
+fn unrelated_async_stdlib_function_keeps_context_ambiguous() {
+    let mut p = fixture(0);
+    let mut sleep = listen_function();
+    sleep.name = "resolved_async_time_sleep_ms".into();
+    sleep.source_name = "sleep_ms".into();
+    sleep.path = "<stdlib>/async_time.ax".into();
+    sleep.params[0].name = "milliseconds".into();
+    sleep.params[0].ty = Type::Int;
+    sleep.body = vec![Stmt::Return {
+        expr: Expr::Literal(LiteralValue::Int(0)), span: point(2),
+    }];
+    p.functions.push(sleep);
+    assert_eq!(explain(&p), runtime_lowering_required());
+}
