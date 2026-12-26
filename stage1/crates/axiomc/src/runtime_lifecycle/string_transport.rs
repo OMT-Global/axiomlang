@@ -106,13 +106,23 @@ pub struct TransportEvent {
     pub capacity: usize,
 }
 
+// Inspection identifies allocations, but only a standalone string owner can
+// authorize operations through OwnedString. Keep this distinction even for
+// an empty aggregate root and a zero-length payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StringMembership {
+    Standalone(usize),
+    AggregateRoot,
+    Attached(usize),
+}
+
 /// Drives the declaration-gated lifecycle adapter for owned-string transport
 /// across user-function call boundaries.
 pub struct StringCallTransport {
     adapter: LifecycleAdapter,
     // Only live owners have entries. Resizing changes allocation layout,
     // never the logical payload length established at materialization.
-    lengths: BTreeMap<OwnerId, usize>,
+    lengths: BTreeMap<OwnerId, StringMembership>,
     events: Vec<TransportEvent>,
 }
 
@@ -140,16 +150,20 @@ impl StringCallTransport {
         })
     }
 
-    fn validate_length(&self, value: &OwnedString, span: SourceSpan) -> Result<(), Diagnostic> {
-        // Leave unknown, moved and dropped owners to the operation's own
-        // lifecycle checks (in particular, a repeated drop is double_free).
-        if let Some(&len) = self.lengths.get(&value.owner)
-            && value.len != len
-        {
-            return Err(Diagnostic::new("build", "string length does not match its owner")
-                .with_span(span.line, span.column));
+    fn validate_standalone(&self, value: &OwnedString, span: SourceSpan) -> Result<(), Diagnostic> {
+        match self.lengths.get(&value.owner) {
+            Some(StringMembership::Standalone(len)) if value.len != *len => Err(
+                Diagnostic::new("build", "string length does not match its owner")
+                    .with_span(span.line, span.column),
+            ),
+            Some(StringMembership::AggregateRoot | StringMembership::Attached(_)) => Err(
+                Diagnostic::new("build", "aggregate owner is not a standalone string")
+                    .with_span(span.line, span.column),
+            ),
+            // Leave unknown, moved and dropped owners to the operation's own
+            // lifecycle checks (in particular, a repeated drop is double_free).
+            Some(StringMembership::Standalone(_)) | None => Ok(()),
         }
-        Ok(())
     }
 
     pub fn enter_scope(&mut self) {
@@ -175,7 +189,8 @@ impl StringCallTransport {
             let _ = self.adapter.drop_value(owner, span);
             return Err(error);
         }
-        self.lengths.insert(owner, bytes.len());
+        self.lengths
+            .insert(owner, StringMembership::Standalone(bytes.len()));
         Ok(OwnedString {
             owner,
             len: bytes.len(),
@@ -208,13 +223,14 @@ impl StringCallTransport {
         value: OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
-        self.validate_length(&value, span)?;
+        self.validate_standalone(&value, span)?;
         // A copy made before resize still names this owner, but its capacity
         // is only a snapshot. Capture the live layout before invalidating it.
         let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let moved = self.adapter.move_string_across_call(value.owner, kind, span)?;
         self.lengths.remove(&value.owner);
-        self.lengths.insert(moved, value.len);
+        self.lengths
+            .insert(moved, StringMembership::Standalone(value.len));
         self.events.push(TransportEvent {
             kind,
             from: value.owner,
@@ -233,7 +249,7 @@ impl StringCallTransport {
     /// Reads are borrow-compatible; the bytes are the runtime content, not a
     /// compile-time fold.
     pub fn bytes(&self, value: &OwnedString, span: SourceSpan) -> Result<Vec<u8>, Diagnostic> {
-        self.validate_length(value, span)?;
+        self.validate_standalone(value, span)?;
         self.adapter.read(value.owner, 0, value.len, span)
     }
 
@@ -243,10 +259,11 @@ impl StringCallTransport {
         value: &OwnedString,
         span: SourceSpan,
     ) -> Result<OwnedString, Diagnostic> {
-        self.validate_length(value, span)?;
+        self.validate_standalone(value, span)?;
         let capacity = self.adapter.active_string_layout(value.owner, span)?;
         let owner = self.adapter.clone_value(value.owner, span)?;
-        self.lengths.insert(owner, value.len);
+        self.lengths
+            .insert(owner, StringMembership::Standalone(value.len));
         Ok(OwnedString {
             owner,
             len: value.len,
@@ -264,7 +281,7 @@ impl StringCallTransport {
         new_capacity: usize,
         span: SourceSpan,
     ) -> Result<(), Diagnostic> {
-        self.validate_length(value, span)?;
+        self.validate_standalone(value, span)?;
         if new_capacity < value.len {
             return Err(Diagnostic::new(
                 "build",
@@ -282,7 +299,7 @@ impl StringCallTransport {
         mode: BorrowMode,
         span: SourceSpan,
     ) -> Result<BorrowId, Diagnostic> {
-        self.validate_length(value, span)?;
+        self.validate_standalone(value, span)?;
         self.adapter.borrow(value.owner, mode, span)
     }
 
@@ -292,7 +309,7 @@ impl StringCallTransport {
 
     /// Discharge the cleanup obligation exactly once.
     pub fn drop_string(&mut self, value: &OwnedString, span: SourceSpan) -> Result<(), Diagnostic> {
-        self.validate_length(value, span)?;
+        self.validate_standalone(value, span)?;
         self.adapter.drop_value(value.owner, span)?;
         self.lengths.remove(&value.owner);
         Ok(())
@@ -325,6 +342,9 @@ impl StringCallTransport {
 
 #[cfg(test)]
 mod length_tests;
+
+#[cfg(test)]
+mod membership_tests;
 
 #[cfg(test)]
 mod layout_tests;
