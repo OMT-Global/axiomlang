@@ -5116,7 +5116,8 @@ fn run_test_case(
                     ));
                 }
             }
-            let expected_runtime_failure = !output.status.success() && test.stderr.is_some();
+            let expected_runtime_failure =
+                exit_status::is_expected_runtime_failure(&output.status, test.stderr.is_some());
             let error =
                 if mismatches.is_empty() && (output.status.success() || expected_runtime_failure) {
                     None
