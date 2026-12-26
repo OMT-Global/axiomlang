@@ -15511,3 +15511,90 @@ return missing_c
     };
     assert_eq!(lines, sorted, "diagnostics must be in source order");
 }
+
+#[test]
+#[cfg_attr(not(feature = "run-native-tests"), ignore)]
+fn stage1_project_distinguishes_file_bytes_and_scalars() {
+    let dir = tempdir().expect("tempdir");
+    let project = dir.path().join("file-bytes-scalars-app");
+    create_project(&project, Some("file-bytes-scalars-app")).expect("create project");
+    fs::write(
+        project.join("axiom.toml"),
+        "[package]\nname = \"file-bytes-scalars-app\"\nversion = \"0.1.0\"\n\
+         [build]\nentry = \"src/main.ax\"\nout_dir = \"dist\"\n\
+         [capabilities]\nfs = true\n",
+    )
+    .expect("write manifest");
+    let manifest = load_manifest(&project).expect("load manifest");
+    fs::write(
+        project.join("axiom.lock"),
+        render_lockfile_for_project(&project, &manifest).expect("lockfile"),
+    )
+    .expect("write lockfile");
+    fs::write(
+        project.join("src/main.ax"),
+        r#"import "std/fs.ax"
+import "std/string.ax"
+match read_file("sample.txt") {
+    Some(content) {
+        print "some"
+        print scalar_count(string_clone(content))
+        match byte_at(string_clone(content), 1) {
+            Some(value) {
+                print "byte some"
+                print value
+            }
+            None {
+                print "byte none"
+            }
+        }
+        match scalar_at(content, 1) {
+            Some(value) {
+                print "scalar some[" + value + "]"
+            }
+            None {
+                print "scalar none"
+            }
+        }
+    }
+    None {
+        print "missing"
+    }
+}
+"#,
+    )
+    .expect("write source");
+    let fixture = project.join("sample.txt");
+    assert!(!fixture.exists(), "file must not be baked into the build");
+    let built = build_project(&project).expect("build project once");
+    assert_eq!(built.backend, NativeBackendKind::GeneratedRust);
+    assert!(
+        built.generated_rust.is_some(),
+        "require generated Rust source"
+    );
+    for (label, text, expected) in [
+        ("missing", None, "missing\n"),
+        ("empty", Some(""), "some\n0\nbyte none\nscalar none\n"),
+        ("ascii", Some("AZ"), "some\n2\nbyte some\n90\nscalar some[Z]\n"),
+        ("multibyte", Some("é🙂Z"), "some\n3\nbyte some\n169\nscalar some[🙂]\n"),
+        (
+            "decomposed",
+            Some("e\u{0301}Z"),
+            "some\n3\nbyte some\n204\nscalar some[\u{0301}]\n",
+        ),
+    ] {
+        if fixture.exists() {
+            fs::remove_file(&fixture).expect("remove previous runtime fixture");
+        }
+        if let Some(text) = text {
+            fs::write(&fixture, text.as_bytes()).expect("write runtime fixture");
+        }
+        let output = compiled_binary_command(&built.binary)
+            .current_dir(&project)
+            .output()
+            .expect("run compiled binary");
+        assert!(output.status.success(), "{label}: {:?}", output.status);
+        assert_eq!(output.stdout, expected.as_bytes(), "{label}: stdout");
+        assert!(output.stderr.is_empty(), "{label}: {:?}", output.stderr);
+    }
+}
