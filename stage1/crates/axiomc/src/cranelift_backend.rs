@@ -474,7 +474,8 @@ fn compile_cranelift_selected(
         return Err(runtime_lowering_required());
     }
     if !allows_static_output_evaluation(program, capabilities) {
-        return Err(runtime_lowering_required());
+        return Err(static_output_purity::recursive_call_rejection(program, capabilities)
+            .unwrap_or_else(runtime_lowering_required));
     }
     let output = collect_output_program(program, capabilities, package_root, fs_root, None)?;
     axiomc_backend_cranelift::compile_output_lines_with_exit_code(
