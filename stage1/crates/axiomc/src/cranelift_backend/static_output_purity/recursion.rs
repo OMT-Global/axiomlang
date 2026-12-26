@@ -99,6 +99,13 @@ impl<'a> Locator<'a> {
                             .with_path(caller.path).with_span(caller.span.line, caller.span.column));
                     }
                 }
+                error = error.with_repair("edit_source", Some(format!(
+                    "Refactor the recursive call to `{}` highlighted here into a supported native form (such as an \
+                     iterative accumulator loop or a bounded unfolding) that preserves the computed result; this \
+                     proven recursive call requires native runtime lowering. Do not substitute a constant or enable \
+                     evaluator fallback.",
+                    function.source_name
+                )), None::<String>);
                 return Some(error);
             }
             let outer = outer.or_else(|| Some((site, function.source_name.as_str())));
