@@ -10,6 +10,7 @@ mod main_values;
 mod enum_layouts;
 mod process;
 mod http;
+mod net;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -28,6 +29,7 @@ pub(super) fn enrich(
     let error = enum_layouts::enrich(error, program, capabilities, package_root, fs_root);
     let error = process::enrich(error, program, capabilities, package_root, fs_root);
     let error = http::enrich(error, program, capabilities, package_root, fs_root);
+    let error = net::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
