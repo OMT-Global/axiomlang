@@ -245,6 +245,19 @@ jobs:
         # head, over the whole examples tree; fails closed (exit 1) on drift.
         run: cargo run -q --locked --manifest-path stage1/Cargo.toml -p axiomc -- fmt stage1/examples --check
 
+      - name: Run example build-status matrix controls
+        # #1785: exercise the example build-status generator on the PR head using
+        # the axiomc binary just built by the formatter gate, then compare the
+        # measured Linux table read-only. Fails closed on missing evidence or
+        # drift; never executes example binaries and never modifies the snapshot.
+        run: |
+          python3 scripts/ci/test-render-example-build-status.py
+          python3 scripts/ci/render-example-build-status.py \
+            --compiler "$GITHUB_WORKSPACE/stage1/target/debug/axiomc" \
+            --root . \
+            --target x86_64-unknown-linux-gnu \
+            --compare docs/example-build-status-linux-x86-64.md
+
       - name: Run full axiomc lib suite
         # The #1255 blocking lane: the full lib suite must be green. Tests
         # that require unavailable local capabilities self-skip so standard hosted
