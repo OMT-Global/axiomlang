@@ -80,3 +80,59 @@ pub(super) fn report_signal_termination(binary: &str, status: &ExitStatus) {
         eprintln!("{}", signal_termination_message(binary, signal));
     }
 }
+
+/// A declared expected stderr only legitimizes a VOLUNTARY nonzero exit code.
+/// Signal termination has no exit code and is never an expected runtime
+/// failure, even when the captured stderr matches the expectation (#1784).
+pub(super) fn is_expected_runtime_failure(status: &ExitStatus, has_expected_stderr: bool) -> bool {
+    has_expected_stderr && status.code().is_some_and(|code| code != 0)
+}
+
+#[cfg(all(test, unix))]
+mod expected_runtime_failure_tests {
+    use super::is_expected_runtime_failure;
+    use std::process::ExitStatus;
+
+    #[cfg(unix)]
+    fn status_from_raw(raw: i32) -> ExitStatus {
+        std::os::unix::process::ExitStatusExt::from_raw(raw)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_death_with_declared_stderr_is_rejected() {
+        // SIGTERM (15), SIGKILL (9), SIGSEGV (11): no exit code, so a declared
+        // (even empty) expected stderr never legitimizes a signal death.
+        for signal in [15, 9, 11] {
+            assert!(!is_expected_runtime_failure(&status_from_raw(signal), true));
+            assert!(!is_expected_runtime_failure(&status_from_raw(signal), false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voluntary_nonzero_with_declared_stderr_is_accepted() {
+        assert!(is_expected_runtime_failure(&status_from_raw(1 << 8), true));
+        // Ordinary voluntary 143 keeps the expected-failure semantics.
+        assert!(is_expected_runtime_failure(&status_from_raw(143 << 8), true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zero_exit_and_missing_expectation_are_rejected() {
+        assert!(!is_expected_runtime_failure(&status_from_raw(0), true));
+        assert!(!is_expected_runtime_failure(&status_from_raw(1 << 8), false));
+        assert!(!is_expected_runtime_failure(&status_from_raw(143 << 8), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voluntary_143_and_sigterm_differ_by_exit_code_provenance() {
+        let voluntary = status_from_raw(143 << 8);
+        let sigterm = status_from_raw(15);
+        assert_eq!(voluntary.code(), Some(143));
+        assert_eq!(sigterm.code(), None);
+        assert!(is_expected_runtime_failure(&voluntary, true));
+        assert!(!is_expected_runtime_failure(&sigterm, true));
+    }
+}

@@ -33,7 +33,6 @@ pub mod runtime_observability;
 pub mod stdlib;
 pub mod syntax;
 #[cfg(test)]
-#[path = "../tests/support/lib_unit.rs"]
-mod tests;
+include!("../tests/support/lib_test_root.rs");
 pub mod transactional_workspace;
 pub mod verification_planner;

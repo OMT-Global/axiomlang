@@ -65,3 +65,59 @@ Validate the schema and deterministic success/failure fixtures with:
 ```sh
 cargo test --manifest-path stage1/Cargo.toml -p axiomc --test json_command_fixtures
 ```
+
+## Example package build status
+
+`scripts/ci/render-example-build-status.py` builds every `stage1/examples`
+manifest with offline locked Cranelift `build --json` in an isolated temporary
+copy and renders a deterministic Markdown table for the current native target.
+It classifies each package from the actual envelope as direct native (including
+the hybrid `direct_native_runtime_with_static_folds` mode), bounded static
+output (not runtime proof), or blocked (`runtime_lowering_required`), and never
+executes the emitted binaries. A catalog entry or capability availability does
+not imply runtime support or a successful example build; the per-package outcome
+is the evidence. The table fails closed on unknown or infrastructure errors
+rather than absorbing them as rows.
+
+Discovery covers every manifest, not only the immediate roots: nested dependency
+packages (for example `packages/deps/core` and `proof_cli/deps/{core,ui}`) build
+standalone, while nested workspace members (`workspace/members/{core,util}` and
+`workspace_only/members/{app,core}`) build through their owning workspace root
+with `build --package <name>`. Rows are labelled by sorted unique relative POSIX
+paths, so the same leaf name in different paths stays distinct, and the duplicate
+package-name guard spans all manifests. A member row is accepted only when the
+selected member evidence (`packages[0].package_root`) corresponds to the expected
+member inside the isolated copy; missing, malformed, or wrong-package evidence is
+never treated as success. Existing root evidence (including the `workspace_only`
+aggregate) is unchanged, and no path outside the isolated examples is traversed.
+
+See the [Linux x86-64 build results](example-build-status-linux-x86-64.md).
+These results cover only `x86_64-unknown-linux-gnu`. The other target in
+[Target Support v1](target-support-v1.md), `aarch64-apple-darwin`, needs a
+separate run on a qualified macOS host; no macOS result is claimed here. This
+snapshot does not establish release readiness. The non-draft PR Full Lib Suite
+compares it read-only with `--compare`; the table is never automatically
+rewritten.
+
+### Regenerate or compare the Linux table
+
+From the repository root on Linux x86-64, use Python 3.11 or later and set
+`AXIOMC` to the absolute path of a local stage1 compiler built from this
+checkout. Both commands build the examples offline without running their
+output. The first updates the table; the second reports differences without
+modifying it. Both reject results for a different target.
+
+```sh
+python3 scripts/ci/render-example-build-status.py \
+  --compiler "${AXIOMC:?Set AXIOMC to the local compiler path}" --root . \
+  --target x86_64-unknown-linux-gnu --output docs/example-build-status-linux-x86-64.md
+```
+
+```sh
+python3 scripts/ci/render-example-build-status.py \
+  --compiler "${AXIOMC:?Set AXIOMC to the local compiler path}" --root . \
+  --target x86_64-unknown-linux-gnu --compare docs/example-build-status-linux-x86-64.md
+```
+
+Run the offline unit tests with
+`python3 scripts/ci/test-render-example-build-status.py`.
