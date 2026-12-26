@@ -168,3 +168,17 @@ fn earlier_unrelated_failure_is_not_blamed_on_run_status() {
     assert!(!d.message.contains("run_status"));
     assert!(d.repair.is_none());
 }
+
+#[test]
+fn real_stdlib_process_package_lowering_locates_the_binding() {
+    // Real package-level lowering (not synthetic MIR) of the exact example source.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..").join("examples").join("stdlib_process");
+    let program = crate::project::lower_project_to_mir(&root).expect("lower stdlib_process example");
+    let caps = CapabilityConfig { process: true, ..Default::default() };
+    let d = super::super::enrich(runtime_lowering_required(), &program, &caps, &root, &root);
+    assert_eq!(d.code.as_deref(), Some("backend.runtime_lowering_required"));
+    assert_eq!((d.line, d.column), (Some(3), Some(1)));
+    assert!(d.message.contains("run_status"));
+    assert!(d.repair.is_some());
+}
