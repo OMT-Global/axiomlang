@@ -745,5 +745,122 @@ class NestedCollectTests(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class IsolatedCopyTests(unittest.TestCase):
+    """Collection-level isolation: the copy must not follow symlinks (#1879)."""
+
+    def _min_root(self):
+        root = Path(tempfile.mkdtemp(prefix="ax1879-copy-"))
+        pkg = root / "stage1" / "examples" / "min"
+        pkg.mkdir(parents=True)
+        (pkg / "axiom.toml").write_text(
+            '[package]\nname = "min"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        return root, pkg
+
+    def test_copy_ignores_file_and_directory_symlinks_end_to_end(self):
+        import shutil
+
+        root, pkg = self._min_root()
+        outside = Path(tempfile.mkdtemp(prefix="ax1879-outside-"))
+        (outside / "sample.txt").write_text("outside content", encoding="utf-8")
+        (pkg / "linked").symlink_to(outside, target_is_directory=True)
+        (pkg / "file.txt").symlink_to(outside / "sample.txt")
+        seen = {}
+
+        def runner(compiler, package_path):
+            entries = list(package_path.iterdir())
+            seen["names"] = sorted(p.name for p in entries)
+            seen["links"] = sorted(p.name for p in entries if p.is_symlink())
+            return success_envelope("direct_native_runtime", "direct_native_runtime")
+
+        try:
+            rows, target = MATRIX.collect_rows(Path("/c"), root, None, runner=runner)
+            self.assertEqual(seen["names"], ["axiom.toml"])
+            self.assertEqual(seen["links"], [])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(target, TARGET)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_excluded_artifact_dirs_are_still_ignored(self):
+        import shutil
+
+        root, pkg = self._min_root()
+        for excluded in ("dist", "target", ".git", "node_modules"):
+            d = pkg / excluded
+            d.mkdir()
+            (d / "artifact.o").write_text("x", encoding="utf-8")
+        seen = {}
+
+        def runner(compiler, package_path):
+            seen["names"] = sorted(p.name for p in package_path.iterdir())
+            return success_envelope("direct_native_runtime", "direct_native_runtime")
+
+        try:
+            MATRIX.collect_rows(Path("/c"), root, None, runner=runner)
+            self.assertEqual(seen["names"], ["axiom.toml"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_symlinked_examples_root_fails_closed(self):
+        import shutil
+
+        root = Path(tempfile.mkdtemp(prefix="ax1879-symroot-"))
+        real = Path(tempfile.mkdtemp(prefix="ax1879-real-"))
+        (real / "examples" / "min").mkdir(parents=True)
+        (real / "examples" / "min" / "axiom.toml").write_text(
+            '[package]\nname = "min"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (root / "stage1").mkdir()
+        (root / "stage1" / "examples").symlink_to(real / "examples", target_is_directory=True)
+        try:
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(
+                    Path("/c"), root, None,
+                    runner=lambda c, p: success_envelope("direct_native_runtime", "direct_native_runtime"),
+                )
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(real, ignore_errors=True)
+
+    def test_symlinked_stage1_ancestor_fails_closed(self):
+        import shutil
+
+        root = Path(tempfile.mkdtemp(prefix="ax1879-symstage1-"))
+        real = Path(tempfile.mkdtemp(prefix="ax1879-realstage1-"))
+        (real / "examples" / "min").mkdir(parents=True)
+        (real / "examples" / "min" / "axiom.toml").write_text(
+            '[package]\nname = "min"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (root / "stage1").symlink_to(real, target_is_directory=True)
+        try:
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(
+                    Path("/c"), root, None,
+                    runner=lambda c, p: success_envelope("direct_native_runtime", "direct_native_runtime"),
+                )
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(real, ignore_errors=True)
+
+    def test_discovery_walk_error_fails_closed(self):
+        import shutil
+
+        root = make_root({"a": "a-stage1"})
+
+        def fake_walk(top, followlinks=False, onerror=None):
+            if onerror is not None:
+                onerror(OSError("synthetic walk failure"))
+            return iter([])
+
+        try:
+            with mock.patch.object(MATRIX.os, "walk", side_effect=fake_walk):
+                with self.assertRaises(MATRIX.EvidenceError):
+                    MATRIX.discover_packages(root)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

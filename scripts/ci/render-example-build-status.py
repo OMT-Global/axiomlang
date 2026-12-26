@@ -45,6 +45,17 @@ BUILD_FLAGS = ["--json", "--offline", "--locked", "--backend", SUPPORTED_BACKEND
 IGNORED_COPY_DIRS = shutil.ignore_patterns("dist", "target", ".git", "node_modules")
 
 
+def _ignore_copy_links(directory: str, names: list[str]) -> set[str]:
+    """Exclude the documented artifact dirs and every symlink (file or directory).
+
+    Keeps the isolated copy free of links so no outside content is followed during
+    the build; combined with ``copytree(symlinks=True)`` nothing is dereferenced.
+    """
+    excluded = set(IGNORED_COPY_DIRS(directory, names))
+    excluded.update(name for name in names if os.path.islink(os.path.join(directory, name)))
+    return excluded
+
+
 class EvidenceError(Exception):
     """Fail-closed evidence/infrastructure error (message carries no machine path)."""
 
@@ -84,10 +95,16 @@ def discover_packages(root: Path) -> list[dict[str, Any]]:
     followed and nothing outside the examples tree is traversed.
     """
     examples = root / EXAMPLES_REL
+    if (root / "stage1").is_symlink() or examples.is_symlink():
+        raise EvidenceError("symlinked examples root or stage1 ancestor (isolation)")
     if not examples.is_dir():
         raise EvidenceError(f"examples directory not found: {EXAMPLES_REL}")
     manifests: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(examples, followlinks=False):
+
+    def walk_error(exc: OSError) -> None:
+        raise EvidenceError(f"examples discovery walk error: {exc}")
+
+    for dirpath, dirnames, filenames in os.walk(examples, followlinks=False, onerror=walk_error):
         dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
         if "axiom.toml" in filenames:
             manifest = Path(dirpath) / "axiom.toml"
@@ -352,7 +369,9 @@ def collect_rows(
     temp_root = Path(tempfile.mkdtemp(prefix="ax1785-matrix-"))
     try:
         isolated_examples = temp_root / "examples"
-        shutil.copytree(root / EXAMPLES_REL, isolated_examples, ignore=IGNORED_COPY_DIRS)
+        shutil.copytree(
+            root / EXAMPLES_REL, isolated_examples, symlinks=True, ignore=_ignore_copy_links
+        )
         for package in packages:
             label = package["rel_path"]
             if package["kind"] == "member":
