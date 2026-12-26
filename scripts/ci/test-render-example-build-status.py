@@ -541,5 +541,209 @@ class MixedMatrixTests(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+# --- Nested manifests: discovery, member selection, and collection (#1879) ---
+
+
+def make_nested_root() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="ax1879-nested-"))
+    examples = root / "stage1" / "examples"
+
+    def write(rel: str, text: str) -> None:
+        pkg = examples / rel
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "axiom.toml").write_text(text, encoding="utf-8")
+
+    write("hello", '[package]\nname = "hello-stage1"\nversion = "0.1.0"\n')
+    write(
+        "packages",
+        '[package]\nname = "packages-stage1"\nversion = "0.1.0"\n'
+        '[workspace]\nmembers = ["deps/core"]\n',
+    )
+    write("packages/deps/core", '[package]\nname = "core-stage1"\nversion = "0.1.0"\n')
+    write("workspace_only", '[workspace]\nmembers = ["members/app", "members/core"]\n')
+    write("workspace_only/members/app", '[package]\nname = "workspace-app"\nversion = "0.1.0"\n')
+    write("workspace_only/members/core", '[package]\nname = "workspace-core"\nversion = "0.1.0"\n')
+    return root
+
+
+def member_envelope(package_root: str) -> dict:
+    env = success_envelope("direct_native_runtime", "direct_native_runtime")
+    env["packages"] = [
+        {"package_root": package_root, "backend": "cranelift", "lowering": env["lowering"]}
+    ]
+    return env
+
+
+class NestedDiscoveryTests(unittest.TestCase):
+    def test_nested_relative_labels_and_kinds(self):
+        root = make_nested_root()
+        try:
+            pkgs = MATRIX.discover_packages(root)
+            by_rel = {p["rel_path"]: p for p in pkgs}
+            self.assertEqual(
+                sorted(by_rel),
+                [
+                    "hello",
+                    "packages",
+                    "packages/deps/core",
+                    "workspace_only",
+                    "workspace_only/members/app",
+                    "workspace_only/members/core",
+                ],
+            )
+            self.assertEqual(by_rel["hello"]["kind"], "root")
+            self.assertEqual(by_rel["packages"]["kind"], "root")
+            self.assertEqual(by_rel["packages/deps/core"]["kind"], "dep")
+            self.assertEqual(by_rel["workspace_only"]["kind"], "root")
+            self.assertEqual(by_rel["workspace_only/members/app"]["kind"], "member")
+            self.assertEqual(by_rel["workspace_only/members/app"]["owning_root"], "workspace_only")
+            self.assertEqual(by_rel["workspace_only/members/core"]["kind"], "member")
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_same_leaf_names_in_different_paths_are_distinct(self):
+        root = make_nested_root()
+        try:
+            pkgs = MATRIX.discover_packages(root)
+            cores = sorted(p["rel_path"] for p in pkgs if p["dir_name"] == "core")
+            self.assertEqual(cores, ["packages/deps/core", "workspace_only/members/core"])
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_duplicate_package_name_across_nested_fails_closed(self):
+        root = make_nested_root()
+        (root / "stage1/examples/workspace_only/members/core/axiom.toml").write_text(
+            '[package]\nname = "core-stage1"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        try:
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.discover_packages(root)
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_symlinked_directory_is_not_traversed(self):
+        root = make_nested_root()
+        outside = Path(tempfile.mkdtemp(prefix="ax1879-outside-"))
+        (outside / "axiom.toml").write_text(
+            '[package]\nname = "outside-stage1"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (root / "stage1/examples/link").symlink_to(outside, target_is_directory=True)
+        try:
+            pkgs = MATRIX.discover_packages(root)
+            self.assertNotIn("link", [p["rel_path"] for p in pkgs])
+            self.assertNotIn("outside-stage1", [p["name"] for p in pkgs])
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+
+class MemberBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.iso = Path(tempfile.mkdtemp(prefix="ax1879-iso-"))
+        self.member_rel = "workspace_only/members/app"
+        self.member_abs = self.iso / self.member_rel
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.iso, ignore_errors=True)
+
+    def _run(self, envelope, returncode=0):
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=json.dumps(envelope), stderr=""
+        )
+        with mock.patch.object(MATRIX.subprocess, "run", return_value=completed) as run:
+            env = MATRIX.build_member_envelope(
+                Path("/c"), self.iso / "workspace_only", "workspace-app", self.member_rel, self.iso
+            )
+        return env, run
+
+    def test_command_selects_package_on_owning_root(self):
+        _, run = self._run(member_envelope(str(self.member_abs)))
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[1], "build")
+        self.assertEqual(cmd[2], str(self.iso / "workspace_only"))
+        self.assertIn("--package", cmd)
+        self.assertEqual(cmd[cmd.index("--package") + 1], "workspace-app")
+        for flag in ("--json", "--offline", "--locked"):
+            self.assertIn(flag, cmd)
+
+    def test_matching_package_root_is_accepted(self):
+        env, _ = self._run(member_envelope(str(self.member_abs)))
+        self.assertEqual(env["packages"][0]["package_root"], str(self.member_abs))
+
+    def test_wrong_package_root_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(member_envelope(str(self.iso / "workspace_only/members/core")))
+
+    def test_missing_packages_evidence_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(success_envelope("direct_native_runtime", "direct_native_runtime"))
+
+    def test_package_root_outside_isolated_examples_fails_closed(self):
+        with self.assertRaises(MATRIX.EvidenceError):
+            self._run(member_envelope("/outside/members/app"))
+
+    def test_blocked_member_rejection_accepted_without_packages(self):
+        env, _ = self._run(real_blocked(), returncode=1)
+        self.assertFalse(env["ok"])
+
+
+class NestedCollectTests(unittest.TestCase):
+    def test_collect_rows_builds_members_via_member_runner(self):
+        root = make_nested_root()
+
+        def runner(compiler, package_path):
+            return success_envelope("direct_native_runtime", "direct_native_runtime")
+
+        def member_runner(compiler, owning_root, package_name, member_rel, isolated_examples):
+            return member_envelope(str(isolated_examples / member_rel))
+
+        try:
+            rows, target = MATRIX.collect_rows(
+                Path("/c"), root, None, runner=runner, member_runner=member_runner
+            )
+            labels = [r["package"] for r in rows]
+            self.assertEqual(len(rows), 6)
+            self.assertEqual(target, TARGET)
+            self.assertIn("workspace_only/members/app", labels)
+            self.assertIn("workspace_only/members/core", labels)
+            self.assertIn("packages/deps/core", labels)
+            self.assertEqual(labels, sorted(labels))
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_collect_rows_member_wrong_evidence_fails_closed(self):
+        root = make_nested_root()
+
+        def runner(compiler, package_path):
+            return success_envelope("direct_native_runtime", "direct_native_runtime")
+
+        def member_runner(compiler, owning_root, package_name, member_rel, isolated_examples):
+            raise MATRIX.EvidenceError(
+                f"{member_rel}: selected member evidence does not match expected member"
+            )
+
+        try:
+            with self.assertRaises(MATRIX.EvidenceError):
+                MATRIX.collect_rows(
+                    Path("/c"), root, None, runner=runner, member_runner=member_runner
+                )
+        finally:
+            import shutil
+
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

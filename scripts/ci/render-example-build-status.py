@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -73,32 +74,83 @@ BLOCKED_STATUS = STATUS_LABELS[("not_produced", "runtime_lowering_required")]
 
 
 def discover_packages(root: Path) -> list[dict[str, Any]]:
-    """Discover example packages deterministically; fail on duplicate/omitted."""
+    """Discover every example manifest: roots, nested deps, and workspace members.
+
+    Labels are sorted unique relative POSIX paths, so the same leaf name in
+    different paths stays distinct. The duplicate package-name guard spans all
+    manifests. Nested dependency packages (under a root's ``deps`` directory)
+    build standalone; nested workspace members (under a root's ``members``
+    directory) build via the owning root with ``--package``. No symlinks are
+    followed and nothing outside the examples tree is traversed.
+    """
     examples = root / EXAMPLES_REL
     if not examples.is_dir():
         raise EvidenceError(f"examples directory not found: {EXAMPLES_REL}")
-    manifests = sorted(examples.glob("*/axiom.toml"), key=lambda p: p.parent.name)
+    manifests: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(examples, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+        if "axiom.toml" in filenames:
+            manifest = Path(dirpath) / "axiom.toml"
+            if not manifest.is_symlink():
+                manifests.append(manifest)
+    manifests.sort(key=lambda p: p.parent.relative_to(examples).as_posix())
     if not manifests:
         raise EvidenceError("no example packages discovered (omitted packages)")
-    packages: list[dict[str, Any]] = []
+
+    parsed: dict[str, dict[str, Any]] = {}
     seen_names: dict[str, str] = {}
     for manifest in manifests:
-        dir_name = manifest.parent.name
+        rel = manifest.parent.relative_to(examples).as_posix()
         try:
             with manifest.open("rb") as handle:
                 data = tomllib.load(handle)
         except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise EvidenceError(f"malformed manifest for package {dir_name}: {exc}") from exc
+            raise EvidenceError(f"malformed manifest for package {rel}: {exc}") from exc
         if not isinstance(data, dict):
-            raise EvidenceError(f"malformed manifest for package {dir_name}")
-        name = data.get("package", {}).get("name") if isinstance(data.get("package"), dict) else None
+            raise EvidenceError(f"malformed manifest for package {rel}")
+        package_section = data.get("package")
+        name = package_section.get("name") if isinstance(package_section, dict) else None
         if isinstance(name, str) and name:
             if name in seen_names:
                 raise EvidenceError(
-                    f"duplicate package name {name!r} in {seen_names[name]} and {dir_name}"
+                    f"duplicate package name {name!r} in {seen_names[name]} and {rel}"
                 )
-            seen_names[name] = dir_name
-        packages.append({"dir_name": dir_name, "manifest": manifest, "name": name})
+            seen_names[name] = rel
+        parsed[rel] = {"manifest": manifest, "data": data, "name": name}
+
+    # Map each declared workspace member to its owning root (relative POSIX paths).
+    member_owner: dict[str, str] = {}
+    for rel, info in parsed.items():
+        workspace = info["data"].get("workspace")
+        members = workspace.get("members") if isinstance(workspace, dict) else None
+        if not isinstance(members, list):
+            continue
+        for member in members:
+            if not isinstance(member, str) or not member:
+                raise EvidenceError(f"malformed workspace member declaration in {rel}")
+            member_owner[(Path(rel) / member).as_posix()] = rel
+
+    packages: list[dict[str, Any]] = []
+    for rel, info in parsed.items():
+        owning_root: str | None = None
+        if "/" not in rel:
+            kind = "root"
+        elif rel in member_owner:
+            owning_root = member_owner[rel]
+            within = Path(rel).relative_to(Path(owning_root)).as_posix()
+            kind = "dep" if within.split("/")[0] == "deps" else "member"
+        else:
+            kind = "dep"
+        packages.append(
+            {
+                "dir_name": Path(rel).name,
+                "rel_path": rel,
+                "manifest": info["manifest"],
+                "name": info["name"],
+                "kind": kind,
+                "owning_root": owning_root,
+            }
+        )
     return packages
 
 
@@ -222,11 +274,77 @@ def build_envelope(compiler: Path, package_path: Path) -> dict[str, Any]:
     return envelope
 
 
+def build_member_envelope(
+    compiler: Path,
+    owning_root: Path,
+    package_name: str,
+    member_rel: str,
+    isolated_examples: Path,
+) -> dict[str, Any]:
+    """Build a declared workspace member via its owning root with ``--package``.
+
+    For a successful build, validates that the selected member evidence
+    (``packages[0].package_root``) corresponds to the expected member inside the
+    isolated examples; missing, malformed, or wrong-package evidence is never
+    accepted as success. A canonical blocked rejection is left to classify_envelope.
+    """
+    if not isinstance(package_name, str) or not package_name:
+        raise EvidenceError(f"{member_rel}: workspace member has no package name")
+    command = [str(compiler), "build", str(owning_root), *BUILD_FLAGS, "--package", package_name]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise EvidenceError(f"compiler invocation failed (infrastructure): {exc.strerror}") from exc
+    if completed.returncode < 0:
+        raise EvidenceError(
+            f"compiler terminated by signal {-completed.returncode} (infrastructure)"
+        )
+    stdout = completed.stdout or ""
+    try:
+        envelope = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise EvidenceError(
+            f"compiler produced no parseable JSON envelope (infrastructure, exit "
+            f"{completed.returncode})"
+        ) from exc
+    if not isinstance(envelope, dict):
+        raise EvidenceError("compiler JSON envelope is not an object (infrastructure)")
+    ok = envelope.get("ok")
+    if type(ok) is not bool:
+        raise EvidenceError("build envelope ok flag is not a boolean (malformed)")
+    if completed.returncode == 0 and ok is not True:
+        raise EvidenceError("subprocess exit 0 disagrees with ok=false (mismatched evidence)")
+    if completed.returncode != 0 and ok is not False:
+        raise EvidenceError(
+            f"subprocess exit {completed.returncode} disagrees with ok=true (mismatched evidence)"
+        )
+    if ok is True:
+        packages = envelope.get("packages")
+        if not isinstance(packages, list) or not packages or not isinstance(packages[0], dict):
+            raise EvidenceError(f"{member_rel}: missing selected member packages evidence")
+        package_root = packages[0].get("package_root")
+        if not isinstance(package_root, str) or not package_root:
+            raise EvidenceError(f"{member_rel}: missing selected member package_root")
+        try:
+            selected_rel = Path(package_root).relative_to(isolated_examples).as_posix()
+        except ValueError as exc:
+            raise EvidenceError(
+                f"{member_rel}: selected member package_root outside isolated examples"
+            ) from exc
+        if selected_rel != member_rel:
+            raise EvidenceError(
+                f"{member_rel}: selected member evidence {selected_rel} "
+                "does not match expected member"
+            )
+    return envelope
+
+
 def collect_rows(
     compiler: Path,
     root: Path,
     expected_target: str | None,
     runner: Callable[[Path, Path], dict[str, Any]] = build_envelope,
+    member_runner: Callable[[Path, Path, str, str, Path], dict[str, Any]] = build_member_envelope,
 ) -> tuple[list[dict[str, str]], str]:
     """Discover, build in an isolated temporary copy, classify; fail closed."""
     packages = discover_packages(root)
@@ -236,14 +354,23 @@ def collect_rows(
         isolated_examples = temp_root / "examples"
         shutil.copytree(root / EXAMPLES_REL, isolated_examples, ignore=IGNORED_COPY_DIRS)
         for package in packages:
-            label = package["dir_name"]
-            isolated_package = isolated_examples / label
-            if not (isolated_package / "axiom.toml").is_file():
-                raise EvidenceError(f"{label}: omitted from isolated copy")
-            try:
-                envelope = runner(compiler, isolated_package)
-            except EvidenceError as exc:
-                raise EvidenceError(f"{label}: {exc}") from exc
+            label = package["rel_path"]
+            if package["kind"] == "member":
+                owning_root = isolated_examples / package["owning_root"]
+                try:
+                    envelope = member_runner(
+                        compiler, owning_root, package["name"], label, isolated_examples
+                    )
+                except EvidenceError as exc:
+                    raise EvidenceError(f"{label}: {exc}") from exc
+            else:
+                isolated_package = isolated_examples / label
+                if not (isolated_package / "axiom.toml").is_file():
+                    raise EvidenceError(f"{label}: omitted from isolated copy")
+                try:
+                    envelope = runner(compiler, isolated_package)
+                except EvidenceError as exc:
+                    raise EvidenceError(f"{label}: {exc}") from exc
             rows.append(classify_envelope(envelope, label))
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
