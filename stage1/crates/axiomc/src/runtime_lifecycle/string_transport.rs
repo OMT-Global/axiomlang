@@ -10,6 +10,7 @@
 //! for unsupported string calls or the runtime readiness level.
 
 pub mod aggregate;
+pub mod call_plan;
 pub mod snapshot;
 
 use super::backend::{BackendLifecycleDeclaration, LifecycleAdapter};
