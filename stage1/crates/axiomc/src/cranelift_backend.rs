@@ -40,6 +40,10 @@ mod host_env_proc_clock;
 pub(crate) use host_env_proc_clock::*;
 mod host_json_serdes;
 pub(crate) use host_json_serdes::*;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod shared_slice_entry;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod shared_dispatch;
 mod host_cli;
 mod cranelift_unicode_scalars;
 use host_cli::lower_i64_top_level_runtime_stmts;
@@ -464,6 +468,10 @@ fn compile_cranelift_selected(
                     .with_path(object_path.display().to_string())
             })?;
         return Ok(direct_native_mode(program));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    if let Some(mode) = shared_dispatch::compile(program, object_path, binary_path)? {
+        return Ok(mode);
     }
     if program.stmts.is_empty()
         && program
