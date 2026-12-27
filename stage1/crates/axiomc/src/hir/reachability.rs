@@ -12,6 +12,21 @@ pub(super) fn reachable_function_names(program: &syntax::Program) -> HashSet<Str
     for stmt in &program.stmts {
         collect_stmt_calls(stmt, &mut queue);
     }
+    let explicit_entry = program.stmts.is_empty();
+    if explicit_entry {
+        // Match source identity, but enqueue the resolved symbol used by calls.
+        let mut roots = program.functions.iter().filter(|f| {
+            f.source_name == "main"
+                && !program.path.is_empty() && f.path == program.path
+                && f.params.is_empty() && f.type_params.is_empty()
+                && f.receiver.is_none() && f.impl_target.is_none() && f.impl_trait.is_none()
+                && !f.is_async && !f.is_property && !f.is_const
+                && !f.is_extern && f.extern_abi.is_none() && f.extern_library.is_none()
+        });
+        if let (Some(main), None) = (roots.next(), roots.next()) {
+            queue.push_back(main.name.clone());
+        }
+    }
     while let Some(name) = queue.pop_front() {
         if !reachable.insert(name.clone()) {
             continue;
@@ -21,6 +36,15 @@ pub(super) fn reachable_function_names(program: &syntax::Program) -> HashSet<Str
                 collect_stmt_calls(stmt, &mut queue);
             }
         }
+    }
+    if explicit_entry {
+        // Keep only the reader body for explicit main. Metadata calls are handled
+        // by the backend, but their wrapper bodies reference unknown HIR intrinsics.
+        reachable.retain(|name| {
+            name == "std_fs_read_file" && functions_by_name.get(name.as_str()).is_some_and(|f| {
+                f.path == "<stdlib>/fs.ax" && f.source_name == "read_file"
+            })
+        });
     }
     reachable
 }
@@ -37,36 +61,11 @@ fn collect_stmt_calls(stmt: &syntax::Stmt, calls: &mut VecDeque<String>) {
             collect_expr_calls(target, calls);
             collect_expr_calls(expr, calls);
         }
-        syntax::Stmt::If {
-            cond,
-            then_block,
-            else_block,
-            ..
-        } => {
-            collect_expr_calls(cond, calls);
-            for stmt in then_block {
-                collect_stmt_calls(stmt, calls);
-            }
-            if let Some(else_block) = else_block {
-                for stmt in else_block {
-                    collect_stmt_calls(stmt, calls);
-                }
-            }
-        }
-        syntax::Stmt::IfLet {
-            expr,
-            then_block,
-            else_block,
-            ..
-        } => {
+        syntax::Stmt::If { cond: expr, then_block, else_block, .. }
+        | syntax::Stmt::IfLet { expr, then_block, else_block, .. } => {
             collect_expr_calls(expr, calls);
-            for stmt in then_block {
+            for stmt in then_block.iter().chain(else_block.iter().flatten()) {
                 collect_stmt_calls(stmt, calls);
-            }
-            if let Some(else_block) = else_block {
-                for stmt in else_block {
-                    collect_stmt_calls(stmt, calls);
-                }
             }
         }
         syntax::Stmt::While { cond, body, .. } => {
