@@ -793,8 +793,6 @@ impl LifecycleRuntime {
                 .children
                 .retain(|child| *child != owner);
         }
-        self.owner_mut(owner)?.status = OwnerStatus::Dropped;
-        self.cleanup_obligations -= 1;
         self.owner_mut(owner)?.parent = None;
         for child in &children {
             self.owner_mut(*child)?.parent = None;
@@ -805,6 +803,9 @@ impl LifecycleRuntime {
                 first_error.get_or_insert(error);
             }
         }
+        // The parent still owes a release while each child records its own.
+        self.owner_mut(owner)?.status = OwnerStatus::Dropped;
+        self.cleanup_obligations -= 1;
         self.allocations.remove(&allocation);
         self.remove_from_scopes(owner);
         self.record(LifecycleOperation {
@@ -1351,5 +1352,44 @@ mod tests {
         check(&runtime, 0);
         runtime.exit_scope(ExitReason::NormalReturn).unwrap();
         check(&runtime, 0);
+    }
+
+    #[test]
+    fn nested_release_counts_include_ancestors_until_their_own_release() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let resource = runtime.open_resource("fs:read", None).unwrap();
+        let root = runtime.allocate(1, false).unwrap();
+        let first = runtime.allocate(1, false).unwrap();
+        let branch = runtime.allocate(1, false).unwrap();
+        let leaf = runtime.allocate(1, false).unwrap();
+        runtime.attach_child(root, first).unwrap();
+        runtime.attach_child(root, branch).unwrap();
+        runtime.attach_child(branch, leaf).unwrap();
+
+        let start = runtime.inspect().operations.len();
+        runtime.drop_value(root).unwrap();
+        let inspection = runtime.inspect();
+        let releases = &inspection.operations[start..];
+        let expected = [
+            ("drop", leaf, 4),
+            ("recursive_destroy", branch, 3),
+            ("drop", first, 2),
+            ("recursive_destroy", root, 1),
+        ];
+        assert_eq!(releases.len(), expected.len());
+        for (record, (kind, owner, remaining)) in releases.iter().zip(expected) {
+            assert_eq!(record.operation, kind);
+            assert_eq!(record.allocation_effect.as_deref(), Some("release"));
+            assert_eq!(
+                record.ownership_transfer,
+                Some(format!("discharges:{}", owner.raw()))
+            );
+            assert_eq!(record.cleanup_obligations, remaining);
+        }
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 1);
+        runtime.close_resource(resource).unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
     }
 }
