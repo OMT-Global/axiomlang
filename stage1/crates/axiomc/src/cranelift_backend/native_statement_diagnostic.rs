@@ -13,6 +13,10 @@ mod http;
 mod net;
 mod openapi;
 mod dial;
+mod helper;
+mod async_listen;
+mod bool_helper;
+mod loop_repair;
 
 pub(super) fn enrich(
     error: Diagnostic,
@@ -34,6 +38,9 @@ pub(super) fn enrich(
     let error = net::enrich(error, program, capabilities, package_root, fs_root);
     let error = openapi::enrich(error, program, capabilities, package_root, fs_root);
     let error = dial::enrich(error, program, capabilities, package_root, fs_root);
+    let error = helper::enrich(error, program, capabilities, package_root, fs_root);
+    let error = async_listen::enrich(error, program, capabilities, package_root, fs_root);
+    let error = bool_helper::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.
     let mut budget = 256;
@@ -52,7 +59,13 @@ pub(super) fn enrich(
         lower_i64_top_level_output_program(probe, capabilities, package_root, fs_root).is_some()
     });
     let Some(site) = site else { return error; };
-    at_site(error, program, site)
+    let (stmt, in_loop, span) = (site.stmt, site.in_loop, site.span);
+    let error = at_site(error, program, site);
+    // Loop-only repair: attach solely in this generic capability-free path after a real
+    // located site with a nonzero span, never on earlier/guarded errors and never in the
+    // shared at_site (which the specialized stdio/process/async enrichers also use).
+    if span.line == 0 || span.column == 0 { return error; }
+    loop_repair::attach(error, stmt, in_loop)
 }
 
 // Keep the original statement identity: matching spans alone cannot identify
@@ -61,6 +74,7 @@ struct Site<'a> {
     stmt: &'a Stmt,
     span: crate::mir::SourceSpan,
     kind: &'static str,
+    in_loop: bool,
 }
 
 fn at_site(error: Diagnostic, program: &Program, site: Site<'_>) -> Diagnostic {
@@ -140,8 +154,8 @@ fn locate<'a>(
                 if !spend(budget) { return None; }
                 let empty_lowers = lower(&prefix(program, path, 0)?);
                 let site = if empty_lowers {
-                    locate(program, body, path, budget, lower)
-                } else { Some(Site { stmt, span: *span, kind: "while" }) };
+                    locate(program, body, path, budget, lower).map(|mut site| { site.in_loop = true; site })
+                } else { Some(Site { stmt, span: *span, kind: "while", in_loop: false }) };
                 path.pop();
                 return site;
             }
@@ -150,7 +164,7 @@ fn locate<'a>(
             Stmt::Print { span, .. } => (*span, "print"),
             _ => return None,
         };
-        return Some(Site { stmt, span, kind });
+        return Some(Site { stmt, span, kind, in_loop: false });
     }
     None
 }

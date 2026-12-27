@@ -30,6 +30,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod int_slice_stdin;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod shared_int_slice;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod shared_int_main;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod shared_link;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub use shared_link::compile_shared_exit;
+
 const I64_REALPATH_BUFFER_BYTES: u32 = 4096;
 pub const I64_STDIN_BUFFER_BYTES: u32 = 4096;
 const I64_TIMESPEC_BYTES: u32 = 16;

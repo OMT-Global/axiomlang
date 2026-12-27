@@ -11,6 +11,8 @@ use super::*;
 /// and emits it, while the preview only classifies it as a candidate.
 pub(super) enum NativeSelection {
     DirectNative { lowered: I64ExitProgram, mode: CraneliftCompilationMode },
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    Shared(shared_dispatch::Plan),
     BoundedStaticCandidate,
 }
 
@@ -39,6 +41,10 @@ pub(super) fn select_native_lowering(
         lower_i64_top_level_output_program(program, capabilities, package_root, fs_root)
     {
         return Ok(NativeSelection::DirectNative { lowered, mode: direct_native_mode(program) });
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    if let Some(plan) = shared_dispatch::select(program) {
+        return Ok(NativeSelection::Shared(plan));
     }
     if program.stmts.is_empty()
         && program
@@ -80,6 +86,8 @@ pub(crate) fn preview_native(
             }
             CraneliftCompilationMode::BoundedStaticOutput => "bounded_static_output_candidate",
         }),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        NativeSelection::Shared(_) => Ok("direct_native_runtime"),
         NativeSelection::BoundedStaticCandidate => Ok("bounded_static_output_candidate"),
     }
 }

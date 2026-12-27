@@ -729,6 +729,24 @@ asserting `generated_rust: null`. Broader borrowed-slice aliasing, dynamic
 slice bounds, slice returns, and host ABI coverage remain tracked by issue
 #1124.
 
+On x86-64 Linux with the GNU ABI, the direct-native backend also supports a
+narrow read-only call chain (#1426). An explicit `main(): int` reads stdin
+once with `std/io.ax`'s `read_to_string()`, then constructs a local `[int]`
+with one `string_scalar_count` result and integer literals in the remaining
+slots. The caller passes a nonempty slice with explicit, constant start and
+end positions to a chain of 1–64 same-module helpers. Each takes one
+`&[int]` and returns an integer. The last helper reads `first`, `last`, or a
+constant in-range index; the other helpers forward the view unchanged.
+
+The caller owns up to 64 signed 64-bit slots for the duration of the call.
+Offsets, window lengths, and indices count elements, not bytes. No helper
+owns, extends, or retains the view. The returned integer is separate from
+the read status and supplies the program's exit code. Even when the selected
+slot is a literal, the program still reads stdin at runtime. The existing
+4,096-byte stdin budget applies; a read error exits with status 1. This path
+does not define a general slice ABI, enable writes, or support escaping
+views. It does not change the runtime readiness tier.
+
 The map lookup row has partial direct-native evidence: the Cranelift spike now
 builds and runs direct map indexing, `get`, `get_or_default`,
 `map_contains_key`, `map_keys`, and helper-returned direct index,

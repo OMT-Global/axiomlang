@@ -183,3 +183,177 @@ fn oversized_string_keeps_the_generic_error_without_unbounded_probing() {
     }
     assert_eq!(explain(&p), runtime_lowering_required());
 }
+
+#[test]
+fn array_loop_assignment_carries_specific_edit_source_repair() {
+    let d = explain(&fixture(0, true));
+    assert_eq!((d.line, d.column), (Some(5), Some(1)));
+    assert!(d.message.contains("first declined native statement: assignment"));
+    assert!(!d.message.contains("runtime array indexing"));
+    assert!(d.help.as_deref().unwrap().contains("not an expression token"));
+    let repair = d.repair.expect("specific repair");
+    assert_eq!(repair.action, "edit_source");
+    let edit = repair.edit.unwrap();
+    assert!(edit.contains("indexed array element read"));
+    assert!(edit.contains("dynamic runtime value"));
+    assert!(edit.contains("preserves the computed result"));
+}
+
+#[test]
+fn string_self_concat_loop_carries_specific_edit_source_repair() {
+    let d = explain(&string_loop(0, true));
+    assert_eq!((d.line, d.column), (Some(4), Some(1)));
+    assert!(d.message.contains("first declined native statement: assignment"));
+    assert!(!d.message.contains("string concatenation"));
+    assert!(d.help.as_deref().unwrap().contains("not an expression token"));
+    let repair = d.repair.expect("specific repair");
+    assert_eq!(repair.action, "edit_source");
+    assert!(repair.edit.unwrap().contains("string self-concatenation"));
+}
+
+#[test]
+fn plain_string_assignment_loop_keeps_generic_repair() {
+    let d = explain(&string_loop(0, false));
+    assert_eq!((d.line, d.column), (Some(4), Some(1)));
+    assert!(d.message.contains("first declined native statement: assignment"));
+    assert!(d.repair.is_none());
+}
+
+#[test]
+fn shifted_array_and_string_loops_keep_specific_repair() {
+    assert_eq!(explain(&fixture(4, true)).repair.unwrap().action, "edit_source");
+    assert_eq!(explain(&string_loop(4, true)).repair.unwrap().action, "edit_source");
+}
+
+fn loop_assign(target: &str, ty: Type, expr: Expr) -> Stmt {
+    Stmt::Assign { target: Expr::VarRef { name: target.into(), ty }, expr, span: point(5) }
+}
+fn index_expr(index: Expr) -> Expr {
+    Expr::Index {
+        base: Box::new(Expr::VarRef { name: "xs".into(), ty: Type::Array(Box::new(Type::Int), None) }),
+        index: Box::new(index), ty: Type::Int,
+    }
+}
+fn concat_expr() -> Expr {
+    Expr::BinaryAdd {
+        lhs: Box::new(Expr::VarRef { name: "s".into(), ty: Type::String }),
+        rhs: Box::new(Expr::Literal(LiteralValue::String("a".into()))),
+        op: ArithmeticOp::Add, ty: Type::String,
+    }
+}
+
+#[test]
+fn literal_array_index_is_not_called_dynamic() {
+    let stmt = loop_assign("t", Type::Int, add(var("t"), index_expr(int(0))));
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("The array index is a literal."));
+    assert!(!edit.contains("dynamic"));
+}
+
+#[test]
+fn dynamic_array_index_is_described_as_dynamic() {
+    let stmt = loop_assign("t", Type::Int, add(var("t"), index_expr(var("i"))));
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("dynamic runtime value"));
+}
+
+#[test]
+fn outside_loop_assignment_keeps_generic_repair() {
+    let indexed = loop_assign("t", Type::Int, add(var("t"), index_expr(var("i"))));
+    assert!(loop_repair::attach(runtime_lowering_required(), &indexed, false).repair.is_none());
+    let concat = loop_assign("s", Type::String, concat_expr());
+    assert!(loop_repair::attach(runtime_lowering_required(), &concat, false).repair.is_none());
+}
+
+#[test]
+fn numeric_sum_and_plain_string_in_loop_keep_generic_repair() {
+    let numeric = loop_assign("t", Type::Int, add(var("t"), int(1)));
+    assert!(loop_repair::attach(runtime_lowering_required(), &numeric, true).repair.is_none());
+    let plain = loop_assign("s", Type::String, Expr::Literal(LiteralValue::String("a".into())));
+    assert!(loop_repair::attach(runtime_lowering_required(), &plain, true).repair.is_none());
+}
+
+#[test]
+fn compound_array_index_is_not_claimed_dynamic() {
+    // xs[1 + 1] is a nonliteral but foldable index; it must not be called a dynamic
+    // runtime value. Literal and variable index cases are preserved separately.
+    let compound = add(int(1), int(1));
+    let stmt = loop_assign("t", Type::Int, add(var("t"), index_expr(compound)));
+    let repair = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap();
+    assert_eq!(repair.action, "edit_source");
+    let edit = repair.edit.unwrap();
+    assert!(edit.contains("indexed array element read"));
+    assert!(edit.contains("The array index is a computed expression."));
+    assert!(!edit.contains("dynamic runtime value"));
+}
+
+#[test]
+fn string_self_concat_text_describes_operand_reuse_not_doubling() {
+    // s = s + "a" reuses the previous string value as an operand; it does not append the
+    // string to itself. The tested self-concatenation label is preserved.
+    let stmt = loop_assign("s", Type::String, concat_expr());
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("string self-concatenation"));
+    assert!(edit.contains("reused as an operand"));
+    assert!(!edit.contains("appended to itself"));
+    // s = "a" + s (target as the right operand) is also self-concatenation.
+    let rhs_self = Expr::BinaryAdd {
+        lhs: Box::new(Expr::Literal(LiteralValue::String("a".into()))),
+        rhs: Box::new(Expr::VarRef { name: "s".into(), ty: Type::String }),
+        op: ArithmeticOp::Add, ty: Type::String,
+    };
+    let stmt = loop_assign("s", Type::String, rhs_self);
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("string self-concatenation"));
+    assert!(edit.contains("reused as an operand"));
+}
+
+#[test]
+fn mixed_literal_and_variable_reads_use_multiple_read_guidance() {
+    // t = t + xs[1] + xs[i]: two reads of different index kinds; neither kind is the
+    // unique cause, so no single index kind is claimed.
+    let value = add(add(var("t"), index_expr(int(1))), index_expr(var("i")));
+    let stmt = loop_assign("t", Type::Int, value);
+    let repair = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap();
+    assert_eq!(repair.action, "edit_source");
+    let edit = repair.edit.unwrap();
+    assert!(edit.contains("indexed array element read"));
+    assert!(edit.contains("more than one indexed element"));
+    assert!(edit.contains("no single index is the unique cause"));
+    assert!(!edit.contains("The array index is a literal."));
+    assert!(!edit.contains("dynamic runtime value"));
+    assert!(!edit.contains("The array index is a computed expression."));
+}
+
+#[test]
+fn reversed_read_order_uses_the_same_multiple_read_guidance() {
+    // t = t + xs[i] + xs[1]: order must not change the guidance to a single kind.
+    let value = add(add(var("t"), index_expr(var("i"))), index_expr(int(1)));
+    let stmt = loop_assign("t", Type::Int, value);
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("more than one indexed element"));
+    assert!(edit.contains("no single index is the unique cause"));
+    assert!(!edit.contains("The array index is a literal."));
+    assert!(!edit.contains("dynamic runtime value"));
+}
+
+#[test]
+fn nested_index_reads_use_multiple_read_guidance() {
+    // t = t + xs[xs[i]]: nested reads are multiple indexed reads, not a single index kind.
+    let value = add(var("t"), index_expr(index_expr(var("i"))));
+    let stmt = loop_assign("t", Type::Int, value);
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("more than one indexed element"));
+    assert!(edit.contains("no single index is the unique cause"));
+    assert!(!edit.contains("The array index is a literal."));
+    assert!(!edit.contains("dynamic runtime value"));
+}
+
+#[test]
+fn single_variable_index_is_a_runtime_value_that_may_be_fixed() {
+    let stmt = loop_assign("t", Type::Int, add(var("t"), index_expr(var("i"))));
+    let edit = loop_repair::attach(runtime_lowering_required(), &stmt, true).repair.unwrap().edit.unwrap();
+    assert!(edit.contains("dynamic runtime value"));
+    assert!(edit.contains("may be fixed"));
+    assert!(!edit.contains("more than one indexed element"));
+}

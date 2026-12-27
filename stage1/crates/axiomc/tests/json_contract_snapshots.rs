@@ -1214,3 +1214,25 @@ fn test_command_payload_with_lowering(lowering: Value) -> Value {
         "cases": [case]
     })
 }
+
+#[path = "support/noncopy_slice_help.rs"]
+mod noncopy_slice_help;
+
+#[test]
+fn checked_in_noncopy_slice_read_points_to_the_abi_issue() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ownership_failures/noncopy_slice_read");
+    let output = Command::new(env!("CARGO_BIN_EXE_axiomc"))
+        .arg("check")
+        .arg(project)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = &payload["error"];
+    assert_eq!(error["code"], "type.invalid");
+    assert_eq!(error["line"], 3);
+    assert_eq!(error["column"], 7);
+    assert!(error["help"].as_str().unwrap().contains("/issues/1426"));
+}

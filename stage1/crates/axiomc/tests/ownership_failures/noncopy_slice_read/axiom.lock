@@ -1,0 +1,6 @@
+version = 1
+
+[[package]]
+name = "noncopy-slice-read"
+version = "0.1.0"
+source = "path"

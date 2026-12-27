@@ -7,6 +7,7 @@
 //! reused by the i64 lowering path stay in the parent module and are visible
 //! here through `use super::*`.
 
+mod fs_metadata;
 mod json_errors;
 pub(crate) use json_errors::*;
 
@@ -3346,16 +3347,12 @@ pub(crate) fn eval_fs_metadata_call(
         .ok()
         .flatten()
         .and_then(|candidate| std::fs::metadata(candidate).ok());
+    let (exists, size) = fs_metadata::fs_metadata_values(
+        metadata.map(|metadata| (metadata.is_file(), metadata.len())),
+    );
     match name {
-        "fs_file_exists" => Ok(SpikeValue::Bool(
-            metadata.is_some_and(|metadata| metadata.is_file()),
-        )),
-        "fs_file_size" => Ok(SpikeValue::Int(
-            metadata
-                .filter(|metadata| metadata.is_file())
-                .map(|metadata| i64::try_from(metadata.len()).unwrap_or(-1))
-                .unwrap_or(-1),
-        )),
+        "fs_file_exists" => Ok(SpikeValue::Bool(exists)),
+        "fs_file_size" => Ok(SpikeValue::Int(size)),
         _ => Err(unsupported(&format!(
             "unsupported cranelift spike filesystem metadata call {name:?}"
         ))),
