@@ -42,8 +42,11 @@ impl StringAggregate<'_> {
         Ok(())
     }
 
-    /// Read by insertion order, using the payload length rather than capacity.
-    pub fn bytes(&self, index: usize, span: SourceSpan) -> Result<Vec<u8>, Diagnostic> {
+    fn attached_child(
+        &self,
+        index: usize,
+        span: SourceSpan,
+    ) -> Result<(OwnerId, usize), Diagnostic> {
         let t = &*self.transport;
         let child = t
             .inspect()
@@ -60,7 +63,38 @@ impl StringAggregate<'_> {
             return Err(Diagnostic::new("build", "missing aggregate string length")
                 .with_span(span.line, span.column));
         };
-        t.adapter.read(child, 0, len, span)
+        Ok((child, len))
+    }
+
+    /// Read by insertion order, using the payload length rather than capacity.
+    pub fn bytes(&self, index: usize, span: SourceSpan) -> Result<Vec<u8>, Diagnostic> {
+        let (child, len) = self.attached_child(index, span)?;
+        self.transport.adapter.read(child, 0, len, span)
+    }
+
+    /// Explicitly clone a stored string into the current scope. The original
+    /// stays attached; only the independent result can cross a call boundary.
+    pub fn clone_string(
+        &mut self,
+        index: usize,
+        span: SourceSpan,
+    ) -> Result<OwnedString, Diagnostic> {
+        let (child, len) = self.attached_child(index, span)?;
+        let t = &mut *self.transport;
+        let capacity = t.adapter.active_string_layout(child, span)?;
+        if len > capacity {
+            return Err(
+                Diagnostic::new("build", "aggregate string length exceeds its capacity")
+                    .with_span(span.line, span.column),
+            );
+        }
+        let owner = t.adapter.clone_value(child, span)?;
+        t.lengths.insert(owner, StringMembership::Standalone(len));
+        Ok(OwnedString {
+            owner,
+            len,
+            capacity,
+        })
     }
 
     /// End a pre-existing borrow so a denied store can be retried in place.
@@ -72,3 +106,7 @@ impl StringAggregate<'_> {
 #[cfg(test)]
 #[path = "aggregate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "aggregate_clone_tests.rs"]
+mod clone_tests;
