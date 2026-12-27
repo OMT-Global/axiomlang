@@ -25,6 +25,7 @@ mod source_locations;
 mod symbols;
 mod types;
 mod variants;
+mod slice_diagnostics;
 
 use self::async_runtime::lower_async_runtime_intrinsic;
 use self::capabilities::{
@@ -4214,13 +4215,8 @@ fn lower_expr_with_expected_inner(
                 if matches!(lowered.ty(), Type::Slice(_) | Type::MutSlice(_))
                     && !element_ty.is_copy()
                 {
-                    return Err(Diagnostic::new(
-                        "type",
-                        format!(
-                            "{name} requires a Copy element type when called on a borrowed slice, got {element_ty}"
-                        ),
-                    )
-                    .with_span(args[0].line(), args[0].column()));
+                    return Err(slice_diagnostics::noncopy_slice_read(Some(name), &element_ty)
+                        .with_span(args[0].line(), args[0].column()));
                 }
                 if matches!(lowered.ty(), Type::Array(_, _)) && !element_ty.is_copy() {
                     move_lowered_owner_value(&lowered, env)?;
@@ -5426,13 +5422,8 @@ fn lower_expr_with_expected_inner(
                     }
                     let element_ty = element_ty.as_ref().clone();
                     if !element_ty.is_copy() {
-                        return Err(Diagnostic::new(
-                            "type",
-                            format!(
-                                "borrowed slice indexing requires a Copy element type, got {element_ty}"
-                            ),
-                        )
-                        .with_span(*line, *column));
+                        return Err(slice_diagnostics::noncopy_slice_read(None, &element_ty)
+                            .with_span(*line, *column));
                     }
                     element_ty
                 }

@@ -27,6 +27,7 @@
 //! slices. Inspection stays available regardless of the declared features
 //! because the contract requires it.
 
+use super::borrow_view::BorrowView;
 use super::{
     BorrowId, BorrowMode, ExitReason, LifecycleError, LifecycleInspection, LifecycleRuntime,
     OwnerId, ResourceId,
@@ -522,6 +523,56 @@ impl LifecycleAdapter {
         self.finish(result, span)
     }
 
+    /// Read through an active shared or mutable borrow (#1426 in-extent
+    /// read-through). Gated by BOTH `allocation` and `borrow_extent`; an
+    /// unsupported feature fails closed before any ownership state is touched.
+    /// Read-only: no mutation or events, and the owner-based `write` prohibition
+    /// and borrow exclusivity are unchanged.
+    pub fn read_through_borrow(
+        &self,
+        borrow: BorrowId,
+        offset: usize,
+        length: usize,
+        span: SourceSpan,
+    ) -> Result<Vec<u8>, Diagnostic> {
+        self.guard(&["allocation", "borrow_extent"], "read_through_borrow", span)?;
+        let result = self.runtime.read_through_borrow(borrow, offset, length);
+        self.finish(result, span)
+    }
+
+    /// Read relative to a bounded shared or mutable view. The temporary view
+    /// borrows the runtime exclusively but does not end the caller's borrow.
+    pub fn read_borrow_view(
+        &mut self,
+        borrow: BorrowId,
+        start: usize,
+        view_len: usize,
+        offset: usize,
+        length: usize,
+        span: SourceSpan,
+    ) -> Result<Vec<u8>, Diagnostic> {
+        self.guard(&["allocation", "borrow_extent"], "read_borrow_view", span)?;
+        let result = BorrowView::new(&mut self.runtime, borrow, start, view_len)
+            .and_then(|view| view.read(offset, length));
+        self.finish(result, span)
+    }
+
+    /// Write relative to a bounded mutable view, leaving cleanup to the caller.
+    pub fn write_borrow_view(
+        &mut self,
+        borrow: BorrowId,
+        start: usize,
+        view_len: usize,
+        offset: usize,
+        bytes: &[u8],
+        span: SourceSpan,
+    ) -> Result<(), Diagnostic> {
+        self.guard(&["allocation", "borrow_extent"], "write_borrow_view", span)?;
+        let result = BorrowView::new(&mut self.runtime, borrow, start, view_len)
+            .and_then(|mut view| view.write(offset, bytes));
+        self.finish(result, span)
+    }
+
     pub fn read(
         &self,
         owner: OwnerId,
@@ -561,6 +612,29 @@ impl LifecycleAdapter {
     ) -> Result<OwnerId, Diagnostic> {
         self.guard(&["move"], "move", span)?;
         let result = self.runtime.move_value(source);
+        self.finish(result, span)
+    }
+
+    /// Read only the active allocation's logical byte length, not host capacity.
+    pub(super) fn active_string_layout(
+        &self,
+        owner: OwnerId,
+        span: SourceSpan,
+    ) -> Result<usize, Diagnostic> {
+        self.guard(&["inspection", "allocation"], "string_transport.layout", span)?;
+        self.finish(self.runtime.require_active_owner(owner), span)?;
+        let allocation = self.runtime.owners[&owner].allocation;
+        Ok(self.runtime.allocations[&allocation].bytes.len())
+    }
+
+    pub(super) fn move_string_across_call(
+        &mut self,
+        source: OwnerId,
+        kind: super::string_transport::TransferKind,
+        span: SourceSpan,
+    ) -> Result<OwnerId, Diagnostic> {
+        self.guard(&["move"], "move", span)?;
+        let result = self.runtime.move_string_across_call(source, kind);
         self.finish(result, span)
     }
 
@@ -689,3 +763,6 @@ impl LifecycleAdapter {
         self.finish(result, span)
     }
 }
+
+#[cfg(test)]
+mod borrow_view_tests;

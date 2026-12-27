@@ -14,6 +14,8 @@
 //! with `lifecycle.ownership_cycle` so deterministic cleanup paths always exist.
 
 pub mod backend;
+pub mod borrow_view;
+pub mod string_transport;
 
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,6 +236,7 @@ struct Scope {
 pub struct LifecycleRuntime {
     next_id: u64,
     allocation_limit: usize,
+    cleanup_obligations: usize,
     allocations: BTreeMap<u64, Allocation>,
     owners: BTreeMap<OwnerId, Owner>,
     borrows: BTreeMap<BorrowId, Borrow>,
@@ -247,6 +250,7 @@ impl LifecycleRuntime {
         Self {
             next_id: 1,
             allocation_limit,
+            cleanup_obligations: 0,
             allocations: BTreeMap::new(),
             owners: BTreeMap::new(),
             borrows: BTreeMap::new(),
@@ -302,12 +306,13 @@ impl LifecycleRuntime {
             },
         );
         self.scope_entry(ScopeEntry::Owner(owner))?;
+        self.cleanup_obligations += 1;
         self.record(LifecycleOperation {
             operation: "allocate".into(),
             allocation_effect: Some(format!("allocate:{layout}")),
             ownership_transfer: Some(format!("creates:{}", owner.raw())),
             borrow_extent: None,
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance,
         });
@@ -329,7 +334,7 @@ impl LifecycleRuntime {
             allocation_effect: Some(format!("resize:{layout}")),
             ownership_transfer: Some(format!("preserves:{}", owner.raw())),
             borrow_extent: None,
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: self.owner(owner)?.source_provenance.clone(),
         });
@@ -406,6 +411,31 @@ impl LifecycleRuntime {
         Ok(())
     }
 
+    /// Read bytes through an ACTIVE SHARED OR MUTABLE borrow from that borrow's
+    /// actual owner's allocation (#1426 in-extent read-through).
+    ///
+    /// A shared or mutable borrow holder can read the owner's storage DURING the
+    /// borrow extent without an owner handle. It resolves the owner strictly from
+    /// the borrow record (no arbitrary owner selection) and reuses the existing
+    /// active-owner and bounds checks. It is read-only: it does NOT mutate state,
+    /// record events, or relax the owner-based `write` prohibition or borrow
+    /// exclusivity. Ended/unknown borrows and non-active owners fail closed, and
+    /// out-of-bounds or overflowing reads fail before any access, preserving the
+    /// existing diagnostic semantics (the owner-based `read` is likewise
+    /// event-silent).
+    pub fn read_through_borrow(
+        &self,
+        borrow: BorrowId,
+        offset: usize,
+        length: usize,
+    ) -> Result<Vec<u8>, LifecycleError> {
+        let record = self
+            .borrows
+            .get(&borrow)
+            .ok_or(LifecycleError::UnknownBorrow(borrow))?;
+        self.read(record.owner, offset, length)
+    }
+
     pub fn read(
         &self,
         owner: OwnerId,
@@ -479,7 +509,7 @@ impl LifecycleRuntime {
             allocation_effect: Some("clone".into()),
             ownership_transfer: Some(format!("distinct:{}", cloned.raw())),
             borrow_extent: None,
-            cleanup_obligations: 2,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: self.owner(owner)?.source_provenance.clone(),
         });
@@ -503,9 +533,12 @@ impl LifecycleRuntime {
             },
         );
         if let Some(parent) = previous.parent {
-            let parent_owner = self.owner_mut(parent)?;
-            parent_owner.children.retain(|child| *child != source);
-            parent_owner.children.push(moved);
+            // A move changes the owner token, not the child's insertion order.
+            for child in &mut self.owner_mut(parent)?.children {
+                if *child == source {
+                    *child = moved;
+                }
+            }
         }
         for child in &previous.children {
             self.owner_mut(*child)?.parent = Some(moved);
@@ -523,7 +556,7 @@ impl LifecycleRuntime {
             allocation_effect: None,
             ownership_transfer: Some(format!("{}->{}", source.raw(), moved.raw())),
             borrow_extent: None,
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: previous.source_provenance,
         });
@@ -549,7 +582,7 @@ impl LifecycleRuntime {
             allocation_effect: None,
             ownership_transfer: Some(format!("child:{}->parent:{}", child.raw(), parent.raw())),
             borrow_extent: None,
-            cleanup_obligations: 2,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: self.owner(parent)?.source_provenance.clone(),
         });
@@ -582,7 +615,7 @@ impl LifecycleRuntime {
             allocation_effect: None,
             ownership_transfer: Some(format!("borrows:{}", owner.raw())),
             borrow_extent: Some(format!("begin:{}", borrow.raw())),
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: self.owner(owner)?.source_provenance.clone(),
         });
@@ -600,7 +633,7 @@ impl LifecycleRuntime {
             allocation_effect: None,
             ownership_transfer: None,
             borrow_extent: Some(format!("end:{}", borrow.raw())),
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: None,
             source_provenance: self.owner(record.owner)?.source_provenance.clone(),
         });
@@ -627,12 +660,13 @@ impl LifecycleRuntime {
             },
         );
         self.scope_entry(ScopeEntry::Resource(resource))?;
+        self.cleanup_obligations += 1;
         self.record(LifecycleOperation {
             operation: "resource-open".into(),
             allocation_effect: None,
             ownership_transfer: Some(format!("creates:{}", resource.raw())),
             borrow_extent: None,
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: self.resources.get(&resource).map(|r| r.capability.clone()),
             source_provenance,
         });
@@ -664,7 +698,7 @@ impl LifecycleRuntime {
             allocation_effect: None,
             ownership_transfer: Some(format!("{}->{}", source.raw(), moved.raw())),
             borrow_extent: None,
-            cleanup_obligations: 1,
+            cleanup_obligations: self.outstanding_cleanup_obligations(),
             resource_authority: Some(previous.capability),
             source_provenance: previous.source_provenance,
         });
@@ -692,12 +726,13 @@ impl LifecycleRuntime {
             ResourceStatus::Active => {
                 let value = self.resource(resource)?.clone();
                 self.resource_mut(resource)?.status = ResourceStatus::Closed;
+                self.cleanup_obligations -= 1;
                 self.record(LifecycleOperation {
                     operation: "resource-close".into(),
                     allocation_effect: None,
                     ownership_transfer: Some(format!("discharges:{}", resource.raw())),
                     borrow_extent: None,
-                    cleanup_obligations: 0,
+                    cleanup_obligations: self.outstanding_cleanup_obligations(),
                     resource_authority: Some(value.capability),
                     source_provenance: value.source_provenance,
                 });
@@ -742,7 +777,7 @@ impl LifecycleRuntime {
                 allocation_effect: None,
                 ownership_transfer: None,
                 borrow_extent: None,
-                cleanup_obligations: 0,
+                cleanup_obligations: self.outstanding_cleanup_obligations(),
                 resource_authority: Some(action.clone()),
                 source_provenance: None,
             });
@@ -770,15 +805,7 @@ impl LifecycleRuntime {
     }
 
     pub fn outstanding_cleanup_obligations(&self) -> usize {
-        self.owners
-            .values()
-            .filter(|owner| owner.status == OwnerStatus::Active)
-            .count()
-            + self
-                .resources
-                .values()
-                .filter(|resource| resource.status == ResourceStatus::Active)
-                .count()
+        self.cleanup_obligations
     }
 
     pub fn inspect(&self) -> LifecycleInspection {
@@ -843,7 +870,6 @@ impl LifecycleRuntime {
                 .children
                 .retain(|child| *child != owner);
         }
-        self.owner_mut(owner)?.status = OwnerStatus::Dropped;
         self.owner_mut(owner)?.parent = None;
         for child in &children {
             self.owner_mut(*child)?.parent = None;
@@ -854,6 +880,9 @@ impl LifecycleRuntime {
                 first_error.get_or_insert(error);
             }
         }
+        // The parent still owes a release while each child records its own.
+        self.owner_mut(owner)?.status = OwnerStatus::Dropped;
+        self.cleanup_obligations -= 1;
         self.allocations.remove(&allocation);
         self.remove_from_scopes(owner);
         self.record(LifecycleOperation {
@@ -1002,8 +1031,42 @@ impl LifecycleRuntime {
 mod write_through_borrow_tests;
 
 #[cfg(test)]
+mod read_through_borrow_tests;
+
+#[cfg(test)]
+mod borrow_view_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_attached_children_preserves_reverse_insertion_order() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let parent = runtime.allocate(1, false).unwrap();
+        let first = runtime.allocate(1, false).unwrap();
+        let second = runtime.allocate(1, false).unwrap();
+        let third = runtime.allocate(1, false).unwrap();
+        for child in [first, second, third] {
+            runtime.attach_child(parent, child).unwrap();
+        }
+        let moved = runtime.move_value(first).unwrap();
+        let moved = runtime.move_value(moved).unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        let released: Vec<_> = runtime
+            .inspect()
+            .operations
+            .into_iter()
+            .filter(|op| op.allocation_effect.as_deref() == Some("release"))
+            .map(|op| op.ownership_transfer.unwrap())
+            .collect();
+        assert_eq!(
+            released,
+            [third, second, moved, parent].map(|id| format!("discharges:{}", id.raw()))
+        );
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
+    }
 
     #[test]
     fn resize_failure_preserves_original_allocation() {
@@ -1298,6 +1361,148 @@ mod tests {
         let child = runtime.allocate(1, false).unwrap();
         runtime.attach_child(parent, child).unwrap();
         runtime.drop_value(child).unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
+    }
+
+    #[test]
+    fn operation_counts_include_all_live_owners_and_resources() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let _outer = runtime.allocate(1, false).unwrap();
+        runtime.enter_scope();
+        let inner = runtime.allocate(1, false).unwrap();
+        let resource = runtime.open_resource("fs:read", None).unwrap();
+        runtime.resize(inner, 2).unwrap();
+        let moved = runtime.move_value(inner).unwrap();
+        let borrow = runtime.borrow(moved, BorrowMode::Mutable).unwrap();
+        runtime.end_borrow(borrow).unwrap();
+        let resource = runtime.move_resource(resource).unwrap();
+        runtime.close_resource(resource).unwrap();
+        runtime.defer("before-inner-cleanup").unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 1);
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
+
+        let inspection = runtime.inspect();
+        let counts = inspection
+            .operations
+            .iter()
+            .map(|record| (record.operation.as_str(), record.cleanup_obligations))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            counts,
+            vec![
+                ("allocate", 1),
+                ("allocate", 2),
+                ("resource-open", 3),
+                ("resize", 3),
+                ("move", 3),
+                ("borrow", 3),
+                ("borrow-end", 3),
+                ("resource-move", 3),
+                ("resource-close", 2),
+                ("defer", 2),
+                ("drop", 1),
+                ("scope-exit", 1),
+                ("drop", 0),
+                ("scope-exit", 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn cleanup_counter_matches_active_entries_after_failures_and_recovery() {
+        fn check(runtime: &LifecycleRuntime, expected: usize) {
+            let active = runtime
+                .owners
+                .values()
+                .filter(|owner| owner.status == OwnerStatus::Active)
+                .count()
+                + runtime
+                    .resources
+                    .values()
+                    .filter(|resource| resource.status == ResourceStatus::Active)
+                    .count();
+            assert_eq!(active, expected);
+            assert_eq!(runtime.outstanding_cleanup_obligations(), active);
+        }
+
+        let mut runtime = LifecycleRuntime::new(32);
+        check(&runtime, 0);
+        assert!(runtime.allocate(1, false).is_err());
+        assert!(runtime.open_resource("fs:read", None).is_err());
+        check(&runtime, 0);
+        runtime.enter_scope();
+        let parent = runtime.allocate(2, true).unwrap();
+        check(&runtime, 1);
+        let child = runtime.clone_value(parent).unwrap();
+        check(&runtime, 2);
+        runtime.attach_child(parent, child).unwrap();
+        let resource = runtime.open_resource("fs:read", None).unwrap();
+        check(&runtime, 3);
+        let borrow = runtime.borrow(child, BorrowMode::Shared).unwrap();
+        assert!(runtime.drop_value(parent).is_err());
+        check(&runtime, 3);
+        assert!(runtime.exit_scope(ExitReason::NormalReturn).is_err());
+        check(&runtime, 3);
+        assert!(runtime.allocate(33, false).is_err());
+        assert!(runtime.resize(parent, 33).is_err());
+        check(&runtime, 3);
+        runtime.end_borrow(borrow).unwrap();
+        let moved = runtime.move_value(parent).unwrap();
+        check(&runtime, 3);
+        let resource = runtime.move_resource(resource).unwrap();
+        check(&runtime, 3);
+        runtime.close_resource(resource).unwrap();
+        check(&runtime, 2);
+        assert!(runtime.close_resource(resource).is_err());
+        runtime.drop_resource(resource).unwrap();
+        check(&runtime, 2);
+        runtime.drop_value(moved).unwrap();
+        check(&runtime, 0);
+        assert!(runtime.drop_value(moved).is_err());
+        check(&runtime, 0);
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        check(&runtime, 0);
+    }
+
+    #[test]
+    fn nested_release_counts_include_ancestors_until_their_own_release() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let resource = runtime.open_resource("fs:read", None).unwrap();
+        let root = runtime.allocate(1, false).unwrap();
+        let first = runtime.allocate(1, false).unwrap();
+        let branch = runtime.allocate(1, false).unwrap();
+        let leaf = runtime.allocate(1, false).unwrap();
+        runtime.attach_child(root, first).unwrap();
+        runtime.attach_child(root, branch).unwrap();
+        runtime.attach_child(branch, leaf).unwrap();
+
+        let start = runtime.inspect().operations.len();
+        runtime.drop_value(root).unwrap();
+        let inspection = runtime.inspect();
+        let releases = &inspection.operations[start..];
+        let expected = [
+            ("drop", leaf, 4),
+            ("recursive_destroy", branch, 3),
+            ("drop", first, 2),
+            ("recursive_destroy", root, 1),
+        ];
+        assert_eq!(releases.len(), expected.len());
+        for (record, (kind, owner, remaining)) in releases.iter().zip(expected) {
+            assert_eq!(record.operation, kind);
+            assert_eq!(record.allocation_effect.as_deref(), Some("release"));
+            assert_eq!(
+                record.ownership_transfer,
+                Some(format!("discharges:{}", owner.raw()))
+            );
+            assert_eq!(record.cleanup_obligations, remaining);
+        }
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 1);
+        runtime.close_resource(resource).unwrap();
         runtime.exit_scope(ExitReason::NormalReturn).unwrap();
         assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
     }
