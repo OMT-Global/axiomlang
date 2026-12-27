@@ -9,6 +9,8 @@ mod serdes;
 mod main_values;
 mod enum_layouts;
 mod process;
+mod crypto_print;
+mod crypto_let;
 mod http;
 mod net;
 mod openapi;
@@ -40,6 +42,8 @@ pub(super) fn enrich(
     let error = dial::enrich(error, program, capabilities, package_root, fs_root);
     let error = helper::enrich(error, program, capabilities, package_root, fs_root);
     let error = async_listen::enrich(error, program, capabilities, package_root, fs_root);
+    let error = crypto_print::enrich(error, program, capabilities, package_root, fs_root);
+    let error = crypto_let::enrich(error, program, capabilities, package_root, fs_root);
     let error = bool_helper::enrich(error, program, capabilities, package_root, fs_root);
     // No calls, statics, capabilities or user helpers: repeat only native lowering,
     // never output replay. Unhandled programs retain their original error.

@@ -1,1 +1,1 @@
-{"kind":"build","code":"backend.runtime_lowering_required","message":"native build requires runtime lowering row direct-native.program_lowering; compile-time evaluator fallback is forbidden","path":"src/main_test.ax","line":0,"column":0}
+{"kind":"build","code":"backend.runtime_lowering_required","message":"native build requires runtime lowering row direct-native.program_lowering; compile-time evaluator fallback is forbidden; first declined native statement: binding; resolved stdlib `aead_seal` result binding declined","path":"src/main_test.ax","line":7,"column":1}
