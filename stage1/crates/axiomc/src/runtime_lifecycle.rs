@@ -13,6 +13,10 @@
 //! after the borrow extent ends.  Ownership cycles are rejected at attach time
 //! with `lifecycle.ownership_cycle` so deterministic cleanup paths always exist.
 
+pub mod backend;
+pub mod borrow_view;
+pub mod string_transport;
+
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -362,6 +366,76 @@ impl LifecycleRuntime {
         Ok(())
     }
 
+    /// Write bytes through an ACTIVE MUTABLE borrow to that borrow's actual
+    /// owner's allocation (#1426 in-extent mutable-slice write-through).
+    ///
+    /// This is the narrow primitive that lets a mutable-slice holder mutate the
+    /// owner's storage DURING the borrow extent; the owner observes the bytes
+    /// immediately and after the extent ends. It resolves the owner strictly
+    /// from the borrow record (no arbitrary owner selection) and does NOT relax
+    /// the owner-based `write` prohibition (which still requires no borrows) or
+    /// borrow exclusivity. Shared, ended/unknown, and non-active-owner borrows
+    /// are rejected, and out-of-bounds or overflowing writes fail before any
+    /// mutation, preserving the existing diagnostic and event semantics (the
+    /// owner-based `write` is likewise event-silent).
+    pub fn write_through_borrow(
+        &mut self,
+        borrow: BorrowId,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), LifecycleError> {
+        let record = self
+            .borrows
+            .get(&borrow)
+            .copied()
+            .ok_or(LifecycleError::UnknownBorrow(borrow))?;
+        if record.mode != BorrowMode::Mutable {
+            return Err(LifecycleError::BorrowConflict(record.owner));
+        }
+        let owner = record.owner;
+        self.require_active_owner(owner)?;
+        let allocation = self.owner(owner)?.allocation;
+        let storage = &mut self
+            .allocations
+            .get_mut(&allocation)
+            .expect("active owner must have an allocation")
+            .bytes;
+        let end = offset.saturating_add(bytes.len());
+        if end > storage.len() {
+            return Err(LifecycleError::AllocationFailure {
+                requested: end,
+                limit: storage.len(),
+            });
+        }
+        storage[offset..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Read bytes through an ACTIVE SHARED OR MUTABLE borrow from that borrow's
+    /// actual owner's allocation (#1426 in-extent read-through).
+    ///
+    /// A shared or mutable borrow holder can read the owner's storage DURING the
+    /// borrow extent without an owner handle. It resolves the owner strictly from
+    /// the borrow record (no arbitrary owner selection) and reuses the existing
+    /// active-owner and bounds checks. It is read-only: it does NOT mutate state,
+    /// record events, or relax the owner-based `write` prohibition or borrow
+    /// exclusivity. Ended/unknown borrows and non-active owners fail closed, and
+    /// out-of-bounds or overflowing reads fail before any access, preserving the
+    /// existing diagnostic semantics (the owner-based `read` is likewise
+    /// event-silent).
+    pub fn read_through_borrow(
+        &self,
+        borrow: BorrowId,
+        offset: usize,
+        length: usize,
+    ) -> Result<Vec<u8>, LifecycleError> {
+        let record = self
+            .borrows
+            .get(&borrow)
+            .ok_or(LifecycleError::UnknownBorrow(borrow))?;
+        self.read(record.owner, offset, length)
+    }
+
     pub fn read(
         &self,
         owner: OwnerId,
@@ -459,9 +533,12 @@ impl LifecycleRuntime {
             },
         );
         if let Some(parent) = previous.parent {
-            let parent_owner = self.owner_mut(parent)?;
-            parent_owner.children.retain(|child| *child != source);
-            parent_owner.children.push(moved);
+            // A move changes the owner token, not the child's insertion order.
+            for child in &mut self.owner_mut(parent)?.children {
+                if *child == source {
+                    *child = moved;
+                }
+            }
         }
         for child in &previous.children {
             self.owner_mut(*child)?.parent = Some(moved);
@@ -951,8 +1028,45 @@ impl LifecycleRuntime {
 }
 
 #[cfg(test)]
+mod write_through_borrow_tests;
+
+#[cfg(test)]
+mod read_through_borrow_tests;
+
+#[cfg(test)]
+mod borrow_view_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_attached_children_preserves_reverse_insertion_order() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let parent = runtime.allocate(1, false).unwrap();
+        let first = runtime.allocate(1, false).unwrap();
+        let second = runtime.allocate(1, false).unwrap();
+        let third = runtime.allocate(1, false).unwrap();
+        for child in [first, second, third] {
+            runtime.attach_child(parent, child).unwrap();
+        }
+        let moved = runtime.move_value(first).unwrap();
+        let moved = runtime.move_value(moved).unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        let released: Vec<_> = runtime
+            .inspect()
+            .operations
+            .into_iter()
+            .filter(|op| op.allocation_effect.as_deref() == Some("release"))
+            .map(|op| op.ownership_transfer.unwrap())
+            .collect();
+        assert_eq!(
+            released,
+            [third, second, moved, parent].map(|id| format!("discharges:{}", id.raw()))
+        );
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
+    }
 
     #[test]
     fn resize_failure_preserves_original_allocation() {
