@@ -91,13 +91,37 @@ member inside the isolated copy; missing, malformed, or wrong-package evidence i
 never treated as success. Existing root evidence (including the `workspace_only`
 aggregate) is unchanged, and no path outside the isolated examples is traversed.
 
-See the [Linux x86-64 build results](example-build-status-linux-x86-64.md).
-These results cover only `x86_64-unknown-linux-gnu`. The other target in
-[Target Support v1](target-support-v1.md), `aarch64-apple-darwin`, needs a
-separate run on a qualified macOS host; no macOS result is claimed here. This
-snapshot does not establish release readiness. The non-draft PR Full Lib Suite
-compares it read-only with `--compare`; the table is never automatically
-rewritten.
+The [Linux x86-64 table](example-build-status-linux-x86-64.md) and
+[macOS arm64 table](example-build-status-macos-arm64.md) report separate
+native builds. On commit `e6dfc9b7921ef51cc64299595822da3e36b732b5` the
+71 packages had the same outcomes on both hosts: 24 direct native, 21 bounded
+static and 26 blocked. This is a build snapshot, not release qualification.
+
+The non-draft PR Full Lib Suite rebuilds the Linux table and compares it
+read-only. On Linux, CI checks the **recorded** Mac table against its digest,
+target, allowed status combinations and the current package inventory. It
+does not rebuild Mac examples or assume that Mac results match Linux.
+
+### Regenerate or compare the macOS table
+
+On a native Apple Silicon Mac with Python 3.11+ and the locked dependencies
+cached, start in a clean checkout at the repository root. The recorded run
+used Rust 1.100.1 and Cranelift. To reproduce it with Cargo’s default target
+directory:
+
+```sh
+cargo build --manifest-path stage1/Cargo.toml --frozen -p axiomc --bin axiomc
+table=docs/example-build-status-macos-arm64.md
+python3 scripts/ci/render-example-build-status.py \
+  --compiler "$PWD/stage1/target/debug/axiomc" --root . \
+  --target aarch64-apple-darwin --compare "$table"
+```
+
+For a deliberate refresh, use `--output` instead of `--compare`, then repeat
+the comparison and run `shasum -a 256 "$table"`. Update the tested revision,
+counts and digest with the new host evidence. Never copy results between
+platforms. The recorded macOS table has SHA-256
+`21b4ec385cfe3905196905c480e328daa4511ecfddf4be717dcd6ae1b724bcba`.
 
 ### Regenerate or compare the Linux table
 
