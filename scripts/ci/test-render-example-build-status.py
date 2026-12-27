@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Offline unit tests for render-example-build-status.py (#1785).
 
-Synthetic fixtures and mocked subprocess only: no real compiler builds, no
-network, no external writes beyond temporary test directories, no signals or
-forced process termination.
+Synthetic fixtures, mocked subprocesses and read-only snapshot checks.
+No compiler builds, network, writes outside temporary test directories,
+signals or forced process termination.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -860,6 +861,30 @@ class IsolatedCopyTests(unittest.TestCase):
                     MATRIX.discover_packages(root)
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+
+class MacSnapshotTests(unittest.TestCase):
+    def test_recorded_mac_table_covers_current_examples(self):
+        """Check recorded evidence, not cross-platform equality or live Mac builds."""
+        docs = MATRIX.REPO_ROOT / "docs"
+        data = (docs / "example-build-status-macos-arm64.md").read_bytes()
+        table = data.decode("utf-8")
+        packages = sorted(p["rel_path"] for p in MATRIX.discover_packages(MATRIX.REPO_ROOT))
+        header = MATRIX.render_table([], "aarch64-apple-darwin")
+        self.assertTrue(table.startswith(header), "unexpected macOS header or target")
+        lines = table[len(header):].splitlines()
+        self.assertEqual(len(lines), len(packages), "refresh the Mac package inventory")
+        for package, line in zip(packages, lines):
+            with self.subTest(package=package):
+                prefix = f"| {MATRIX.escape_cell(package)} | "
+                self.assertIn(line, {
+                    f"{prefix}{label} | {execution} | {lowering} |"
+                    for (execution, lowering), label in MATRIX.STATUS_LABELS.items()
+                })
+        evidence = (docs / "build-lowering-evidence.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{hashlib.sha256(data).hexdigest()}`", evidence,
+                      "refresh the recorded digest after native Mac verification")
 
 
 if __name__ == "__main__":
