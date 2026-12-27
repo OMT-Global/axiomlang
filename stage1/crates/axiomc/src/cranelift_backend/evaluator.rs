@@ -3334,6 +3334,14 @@ pub(crate) fn is_fs_metadata_call(name: &str) -> bool {
     matches!(name, "fs_file_exists" | "fs_file_size")
 }
 
+fn fs_metadata_values(metadata: Option<(bool, u64)>) -> (bool, i64) {
+    // Native metadata uses a nonnegative signed length as its existence result.
+    let length = metadata
+        .filter(|(is_file, _)| *is_file)
+        .and_then(|(_, length)| i64::try_from(length).ok());
+    (length.is_some(), length.unwrap_or(-1))
+}
+
 pub(crate) fn eval_fs_metadata_call(
     name: &str,
     args: &[Expr],
@@ -3346,16 +3354,12 @@ pub(crate) fn eval_fs_metadata_call(
         .ok()
         .flatten()
         .and_then(|candidate| std::fs::metadata(candidate).ok());
+    let (exists, size) = fs_metadata_values(
+        metadata.map(|metadata| (metadata.is_file(), metadata.len())),
+    );
     match name {
-        "fs_file_exists" => Ok(SpikeValue::Bool(
-            metadata.is_some_and(|metadata| metadata.is_file()),
-        )),
-        "fs_file_size" => Ok(SpikeValue::Int(
-            metadata
-                .filter(|metadata| metadata.is_file())
-                .map(|metadata| i64::try_from(metadata.len()).unwrap_or(-1))
-                .unwrap_or(-1),
-        )),
+        "fs_file_exists" => Ok(SpikeValue::Bool(exists)),
+        "fs_file_size" => Ok(SpikeValue::Int(size)),
         _ => Err(unsupported(&format!(
             "unsupported cranelift spike filesystem metadata call {name:?}"
         ))),
@@ -4270,4 +4274,25 @@ mod json_limit_tests {
 
 pub(crate) fn cranelift_runtime_trap(kind: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(CRANELIFT_RUNTIME_TRAP_KIND, message.into()).with_code(kind)
+}
+
+#[cfg(test)]
+mod fs_metadata_tests {
+    use super::fs_metadata_values;
+
+    #[test]
+    fn checked_metadata_preserves_regular_lengths_and_rejects_overflow() {
+        for (metadata, expected) in [
+            (None, (false, -1)),
+            (Some((false, 0)), (false, -1)),
+            (Some((false, u64::MAX)), (false, -1)),
+            (Some((true, 0)), (true, 0)),
+            (Some((true, 64 * 1024 * 1024 + 1)), (true, 64 * 1024 * 1024 + 1)),
+            (Some((true, i64::MAX as u64)), (true, i64::MAX)),
+            (Some((true, i64::MAX as u64 + 1)), (false, -1)),
+            (Some((true, u64::MAX)), (false, -1)),
+        ] {
+            assert_eq!(fs_metadata_values(metadata), expected, "metadata={metadata:?}");
+        }
+    }
 }
