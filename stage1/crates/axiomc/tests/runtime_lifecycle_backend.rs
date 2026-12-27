@@ -17,6 +17,9 @@ use axiomc::runtime_lifecycle::backend::{
 use axiomc::runtime_lifecycle::{BorrowId, BorrowMode, ExitReason, OwnerId, ResourceId};
 use std::collections::BTreeSet;
 
+#[path = "support/runtime_lifecycle_move_order.rs"]
+mod move_order;
+
 const LIFECYCLE_DIAGNOSTIC_CODES: [&str; 16] = [
     "lifecycle.no_active_scope",
     "lifecycle.scope_underflow",

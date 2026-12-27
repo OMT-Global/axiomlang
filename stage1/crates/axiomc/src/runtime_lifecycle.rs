@@ -530,9 +530,12 @@ impl LifecycleRuntime {
             },
         );
         if let Some(parent) = previous.parent {
-            let parent_owner = self.owner_mut(parent)?;
-            parent_owner.children.retain(|child| *child != source);
-            parent_owner.children.push(moved);
+            // A move changes the owner token, not the child's insertion order.
+            for child in &mut self.owner_mut(parent)?.children {
+                if *child == source {
+                    *child = moved;
+                }
+            }
         }
         for child in &previous.children {
             self.owner_mut(*child)?.parent = Some(moved);
@@ -1037,6 +1040,34 @@ mod borrow_view_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_attached_children_preserves_reverse_insertion_order() {
+        let mut runtime = LifecycleRuntime::new(32);
+        runtime.enter_scope();
+        let parent = runtime.allocate(1, false).unwrap();
+        let first = runtime.allocate(1, false).unwrap();
+        let second = runtime.allocate(1, false).unwrap();
+        let third = runtime.allocate(1, false).unwrap();
+        for child in [first, second, third] {
+            runtime.attach_child(parent, child).unwrap();
+        }
+        let moved = runtime.move_value(first).unwrap();
+        let moved = runtime.move_value(moved).unwrap();
+        runtime.exit_scope(ExitReason::NormalReturn).unwrap();
+        let released: Vec<_> = runtime
+            .inspect()
+            .operations
+            .into_iter()
+            .filter(|op| op.allocation_effect.as_deref() == Some("release"))
+            .map(|op| op.ownership_transfer.unwrap())
+            .collect();
+        assert_eq!(
+            released,
+            [third, second, moved, parent].map(|id| format!("discharges:{}", id.raw()))
+        );
+        assert_eq!(runtime.outstanding_cleanup_obligations(), 0);
+    }
 
     #[test]
     fn resize_failure_preserves_original_allocation() {
