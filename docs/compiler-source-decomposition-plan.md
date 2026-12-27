@@ -39,6 +39,10 @@ land. The current ceilings are the maximum allowed values; extraction PRs should
 lower the relevant ceiling in this plan when they remove lines from a tracked
 monolith.
 
+The mutation-report tests for #1463 now live in
+`stage1/crates/axiomc/src/mutation_report_tests.rs`. This reduced the CLI and
+top-seven line ceilings by 72 lines, including the compact-list reader fix.
+
 The `lib.rs` test-module extraction lowered the absolute top-seven source line
 count. It also raised the top-seven share because test code left
 `stage1/crates/axiomc/src`, reducing the source denominator. The HIR generic
@@ -291,7 +295,7 @@ matching ceiling in this table in the same PR.
 | Tracked item | Ceiling |
 | --- | ---: |
 | `summary.top_file_line_share` | 0.5170617007997446 |
-| `summary.top_file_lines` | 71545 |
+| `summary.top_file_lines` | 71473 |
 | `stage1/crates/axiomc/src/cranelift_backend.rs` | 20165 |
 | `stage1/crates/axiomc/src/cranelift_backend/owned_projections.rs` | 216 |
 | `stage1/crates/axiomc/src/cranelift_backend/static_output_purity.rs` | 282 |
@@ -306,7 +310,7 @@ matching ceiling in this table in the same PR.
 | `stage1/crates/axiomc/src/hir/loop_ownership.rs` | 181 |
 | `stage1/crates/axiomc/src/project.rs` | 14014 |
 | `stage1/crates/axiomc/src/build_contract.rs` | 118 |
-| `stage1/crates/axiomc/src/main.rs` | 11963 |
+| `stage1/crates/axiomc/src/main.rs` | 11891 |
 | `stage1/crates/axiomc/src/formatter.rs` | 191 |
 | `stage1/crates/axiomc/src/formatter_tests.rs` | 154 |
 | `stage1/crates/axiomc/src/codegen.rs` | 7681 |

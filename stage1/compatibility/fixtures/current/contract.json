@@ -101,7 +101,7 @@
           "path": "stage1/crates/axiomc/src/main.rs",
           "role": "cli_command_graph_parity",
           "selector": "Command and nested command variant names",
-          "sha256": "d6550f596cc53b7f98f276da4a21be22c686d8d895e5bc49d1ca10927deb8cc7"
+          "sha256": "4f0756ef920129587fd77d0783397901d41831f9fb7b3d96efe5c35259db6d7b"
         }
       ],
       "stability": "experimental",

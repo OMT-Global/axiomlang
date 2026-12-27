@@ -7753,7 +7753,7 @@ fn mutation_report_from_json_str_with_base_dir(
 ) -> Result<MutationIssueReport, Diagnostic> {
     let value: serde_json::Value = serde_json::from_str(source)
         .map_err(|err| Diagnostic::new("mutation-report", format!("invalid JSON: {err}")))?;
-    let rows = mutation_rows(&value).ok_or_else(|| {
+    let (rows, prefiltered) = mutation_rows(&value).ok_or_else(|| {
         Diagnostic::new(
             "mutation-report",
             "expected a JSON array or an object containing mutants/survivors/results",
@@ -7762,22 +7762,30 @@ fn mutation_report_from_json_str_with_base_dir(
 
     let mut survivors = Vec::new();
     for row in rows {
-        if is_survivor(row) {
+        let id = ["id", "name", "mutant", "mutation_id"]
+            .into_iter()
+            .find_map(|key| row.get(key)?.as_str().filter(|id| !id.trim().is_empty()));
+        // Only the compact survivors list may omit per-mutant status.
+        if is_survivor(row, prefiltered && id.is_some()) {
             let file = string_field(row, &["file", "source_file", "source", "path"])
                 .unwrap_or_else(|| String::from("<unknown>"));
-            let function = string_field(row, &["function", "function_name", "fn", "symbol"])
-                .unwrap_or_else(|| {
-                    infer_function_from_file_and_line(
-                        &file,
-                        number_field(row, &["line", "start_line"]),
-                        base_dir,
-                    )
-                });
+            let function = string_field(
+                row,
+                &["function", "function_name", "fn", "symbol", "test_filter"],
+            )
+            .unwrap_or_else(|| {
+                infer_function_from_file_and_line(
+                    &file,
+                    number_field(row, &["line", "start_line"]),
+                    base_dir,
+                )
+            });
             survivors.push((
                 file,
                 function,
                 MutationSurvivor {
-                    id: string_field(row, &["id", "name", "mutant", "mutation_id"])
+                    id: id
+                        .map(str::to_owned)
                         .unwrap_or_else(|| stable_survivor_id(row)),
                     mutator: string_field(row, &["mutator", "operator", "mutation", "kind"])
                         .unwrap_or_else(|| String::from("unknown")),
@@ -7819,29 +7827,36 @@ fn mutation_report_from_json_str_with_base_dir(
     })
 }
 
-fn mutation_rows(value: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
+fn mutation_rows(value: &serde_json::Value) -> Option<(&[serde_json::Value], bool)> {
     if let Some(rows) = value.as_array() {
-        return Some(rows.iter().collect());
+        return Some((rows, false));
     }
     for key in ["survivors", "mutants", "results", "mutations"] {
         if let Some(rows) = value.get(key).and_then(|v| v.as_array()) {
-            return Some(rows.iter().collect());
+            return Some((rows, key == "survivors"));
         }
     }
     None
 }
 
-fn is_survivor(value: &serde_json::Value) -> bool {
+fn is_survivor(value: &serde_json::Value, named_survivor: bool) -> bool {
+    let mut has_outcome = false;
     for key in ["status", "outcome", "result"] {
-        if let Some(status) = value.get(key).and_then(|v| v.as_str()) {
-            let normalized = status.to_ascii_lowercase().replace(['_', '-'], " ");
-            return normalized == "survived" || normalized == "survivor" || normalized == "live";
+        if let Some(field) = value.get(key) {
+            has_outcome = true;
+            if let Some(status) = field.as_str() {
+                return matches!(
+                    status.to_ascii_lowercase().as_str(),
+                    "survived" | "survivor" | "live" | "missed"
+                );
+            }
         }
     }
-    value
-        .get("survived")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+    if let Some(flag) = value.get("survived") {
+        return flag.as_bool().unwrap_or(false);
+    }
+
+    named_survivor && !has_outcome
 }
 
 fn string_field(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
@@ -8857,6 +8872,9 @@ fn discover_named_files_into(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod mutation_report_tests;
 
 #[cfg(test)]
 mod tests {
@@ -11782,96 +11800,6 @@ print serve("127.0.0.1:0", selected_route, 1)
 
         assert!(output.markdown.exists());
         assert!(!project.join("dist/docs/index.html").exists());
-    }
-
-    #[test]
-    fn mutation_report_groups_survivors_stably() {
-        let source = r#"{
-          "mutants": [
-            {"id":"m2","status":"killed","file":"src/main.ax","function":"score","line":8,"mutator":"replace + with -"},
-            {"id":"m1","status":"survived","file":"src/main.ax","function":"score","line":7,"mutator":"replace > with >=","description":"boundary branch survived"},
-            {"id":"m3","survived":true,"file":"src/main.ax","function":"score","line":9,"operator":"remove call"},
-            {"id":"m4","outcome":"survived","source_file":"src/lib.ax","fn":"parse","start_line":3,"kind":"literal replacement"}
-          ]
-        }"#;
-
-        let report = mutation_report_from_json_str(source).expect("mutation report");
-
-        assert_eq!(report.survivor_count, 3);
-        assert_eq!(report.groups.len(), 2);
-        assert_eq!(report.groups[0].file, "src/lib.ax");
-        assert_eq!(
-            report.groups[0].recommended_fixture,
-            "mutation_lib_parse_survivors"
-        );
-        assert_eq!(report.groups[1].file, "src/main.ax");
-        assert_eq!(report.groups[1].survivors.len(), 2);
-        assert_eq!(report.groups[1].survivors[0].id, "m1");
-    }
-
-    #[test]
-    fn mutation_report_infers_function_from_source_line() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let source_path = dir.path().join("main.ax");
-        fs::write(
-            &source_path,
-            "fn first(): int {\nreturn 1\n}\n\npub fn second(value: int): int {\nreturn value + 1\n}\n",
-        )
-        .expect("write source");
-        let json = format!(
-            r#"[
-                {{"id":"m1","status":"survived","file":"{}","line":2}},
-                {{"id":"m2","status":"survived","file":"{}","line":6}}
-            ]"#,
-            source_path.display(),
-            source_path.display()
-        );
-
-        let report = mutation_report_from_json_str(&json).expect("mutation report");
-
-        assert_eq!(report.groups.len(), 2);
-        assert_eq!(report.groups[0].function, "first");
-        assert_eq!(report.groups[1].function, "second");
-    }
-
-    #[test]
-    fn mutation_report_infers_function_from_relative_source_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::create_dir_all(dir.path().join("src")).expect("create src dir");
-        fs::write(
-            dir.path().join("src/main.ax"),
-            "fn first(): int {\nreturn 1\n}\n\nfn second(): int {\nreturn 2\n}\n",
-        )
-        .expect("write source");
-        let report_path = dir.path().join("mutants.json");
-        fs::write(
-            &report_path,
-            r#"[
-                {"id":"m1","status":"survived","file":"src/main.ax","line":2},
-                {"id":"m2","status":"survived","file":"src/main.ax","line":6}
-            ]"#,
-        )
-        .expect("write report");
-
-        let report = mutation_report_from_path(&report_path).expect("mutation report");
-
-        assert_eq!(report.groups.len(), 2);
-        assert_eq!(report.groups[0].function, "first");
-        assert_eq!(report.groups[1].function, "second");
-    }
-
-    #[test]
-    fn mutation_report_markdown_is_issue_comment_ready() {
-        let report = mutation_report_from_json_str(
-            r#"[{"id":"m1","status":"survived","file":"src/main.ax","function":"main","mutator":"negate condition","description":"condition still passes"}]"#,
-        )
-        .expect("mutation report");
-
-        let markdown = render_mutation_issue_report(&report);
-
-        assert!(markdown.contains("## Mutation survivor report"));
-        assert!(markdown.contains("Recommended fixture: `mutation_main_main_survivors`"));
-        assert!(markdown.contains("- `m1` `negate condition` — condition still passes"));
     }
 
     #[test]
