@@ -39,17 +39,14 @@ fn pure_stmts(
 ) -> bool {
     stmts.iter().all(|stmt| match stmt {
         Stmt::Let { expr, .. }
-        | Stmt::Assign { expr, .. }
         | Stmt::Print { expr, .. }
         | Stmt::Panic { message: expr, .. }
         | Stmt::Defer { expr, .. }
         | Stmt::Return { expr, .. } => pure_expr(expr, functions, stack),
-        Stmt::If {
-            cond,
-            then_block,
-            else_block,
-            ..
-        } => {
+        Stmt::Assign { target, expr, .. } => {
+            pure_expr(expr, functions, stack) && pure_expr(target, functions, stack)
+        }
+        Stmt::If { cond, then_block, else_block, .. } => {
             pure_expr(cond, functions, stack)
                 && pure_stmts(then_block, functions, stack)
                 && else_block
@@ -62,9 +59,7 @@ fn pure_stmts(
         Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Match { expr, arms, .. } => {
             pure_expr(expr, functions, stack)
-                && arms
-                    .iter()
-                    .all(|arm| pure_stmts(&arm.body, functions, stack))
+                && arms.iter().all(|arm| pure_stmts(&arm.body, functions, stack))
         }
     })
 }
@@ -72,6 +67,13 @@ fn pure_stmts(
 fn pure_expr(expr: &Expr, functions: &HashMap<&str, &Function>, stack: &mut Vec<String>) -> bool {
     match expr {
         Expr::Literal(_) | Expr::VarRef { .. } => true,
+        // The effectful evaluator dispatches a resolved function before the intrinsic.
+        Expr::Call { name, args, ty } if name == "string_contains" => {
+            !functions.contains_key(name.as_str())
+                && *ty == Type::Bool
+                && args.len() == 2
+                && args.iter().all(|arg| arg.ty() == Type::Str && pure_expr(arg, functions, stack))
+        }
         Expr::Call { name, args, .. } => {
             args.iter().all(|arg| pure_expr(arg, functions, stack))
                 && (pure_intrinsic(name) || pure_function(name, functions, stack))
@@ -101,9 +103,7 @@ fn pure_expr(expr: &Expr, functions: &HashMap<&str, &Function>, stack: &mut Vec<
         Expr::EnumVariant { payloads, .. } => payloads
             .iter()
             .all(|payload| pure_expr(payload, functions, stack)),
-        Expr::Slice {
-            base, start, end, ..
-        } => {
+        Expr::Slice { base, start, end, .. } => {
             pure_expr(base, functions, stack)
                 && start
                     .as_deref()
