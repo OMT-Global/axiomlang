@@ -323,18 +323,8 @@ pub(crate) fn i64_expr_has_fs_write_call(expr: &Expr, static_bindings: &I64Stati
 pub(crate) fn i64_expr_has_fs_read_call(expr: &Expr, static_bindings: &I64StaticBindings) -> bool {
     match expr {
         Expr::Call { name, args, .. } => {
-            matches!(
-                name.as_str(),
-                "fs_read"
-                    | "read_file"
-                    | "std_fs_read_file"
-                    | "fs_file_exists"
-                    | "file_exists"
-                    | "std_fs_file_exists"
-                    | "fs_file_size"
-                    | "file_size"
-                    | "std_fs_file_size"
-            )
+            // Metadata lowers to runtime stat, not a content read. Still inspect its arguments.
+            matches!(name.as_str(), "fs_read" | "read_file" | "std_fs_read_file")
                 || static_bindings.fs_read_wrappers.contains(name)
                 || args
                     .iter()
@@ -970,3 +960,6 @@ pub(crate) fn spike_fs_join_candidates(
     }
     Some(candidates)
 }
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod metadata_native;

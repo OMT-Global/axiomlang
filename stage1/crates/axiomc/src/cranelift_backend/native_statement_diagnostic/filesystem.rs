@@ -19,6 +19,18 @@ pub(super) fn enrich(error: Diagnostic, program: &Program, capabilities: &Capabi
     // Exactly the original native guard predicate and source order. No native
     // lowerer, path resolver, filesystem helper or evaluator is called here.
     let Some(stmt) = program.stmts.iter().find(|stmt| i64_stmt_has_fs_read_call(stmt, &bindings)) else {
+        // A metadata query can lower to runtime stat. If lowering still failed,
+        // locate a lone query without blaming the content-read guard or guessing
+        // which statement failed in a larger program.
+        if let [Stmt::Print { expr: Expr::Call { name, args, .. }, span }] = program.stmts.as_slice()
+            && matches!(name.as_str(),
+                "fs_file_exists" | "file_exists" | "std_fs_file_exists"
+                | "fs_file_size" | "file_size" | "std_fs_file_size")
+            && matches!(args.as_slice(), [Expr::Literal(LiteralValue::String(_))])
+            && span.line != 0 && span.column != 0
+        {
+            return error.with_path(&program.path).with_span(span.line, span.column);
+        }
         return error;
     };
     let span = match stmt {
@@ -47,3 +59,6 @@ pub(super) fn enrich(error: Diagnostic, program: &Program, capabilities: &Capabi
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod metadata_tests;
