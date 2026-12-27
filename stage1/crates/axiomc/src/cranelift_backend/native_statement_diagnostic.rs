@@ -20,6 +20,30 @@ mod async_listen;
 mod bool_helper;
 mod loop_repair;
 
+/// Evidence from the original output lowering pass, not a prefix probe.
+/// Only consumed after all native alternatives and the purity gate decline.
+#[derive(Default)]
+pub(super) struct OutputDecline<'mir> {
+    pub(super) loop_assignment: Option<&'mir Stmt>,
+}
+
+impl OutputDecline<'_> {
+    pub(super) fn diagnostic(&self, program: &Program) -> Option<Diagnostic> {
+        let stmt = self.loop_assignment?;
+        let Stmt::Assign { target: Expr::VarRef { .. }, expr, span } = stmt else { return None };
+        // Keep the repair walk bounded to the declined expression. Never copy
+        // or re-lower an oversized prefix, or speculate about a call's effects.
+        if program.path.is_empty() || span.line == 0 || span.column == 0
+            || !safe_expr(expr, &mut 256)
+        {
+            return None;
+        }
+        let error = loop_repair::attach(runtime_lowering_required(), stmt, true);
+        error.repair.as_ref()?;
+        Some(at_site(error, program, Site { stmt, span: *span, kind: "assignment", in_loop: true }))
+    }
+}
+
 pub(super) fn enrich(
     error: Diagnostic,
     program: &Program,
