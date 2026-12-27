@@ -15,3 +15,5 @@ mod tests;
 mod runtime_lifecycle_backend;
 #[path = "../fs_wrapper_reachability.rs"]
 mod fs_wrapper_reachability;
+#[path = "shared_slice_native.rs"]
+mod shared_slice_native;

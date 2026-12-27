@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 #[cfg(all(unix, feature = "run-native-tests"))]
 #[path = "support/stdin_scalar_limit.rs"]
 mod stdin_scalar_limit;
+mod shared_slice_call;
 
 fn assert_runtime_lowering_required(output: &Output, label: &str) {
     assert!(
