@@ -10,7 +10,7 @@
       "sha256": "7104d1e8e57f73eb5875bd7e659a7463e4edfd3dfb04cf5eacf07657a798b9e4"
     }
   },
-  "contract_version": "0.24.0",
+  "contract_version": "0.25.0",
   "edition": {
     "id": "2026",
     "source": {
@@ -89,7 +89,7 @@
           "path": "stage1/compiler-contracts/schemas/axiom.stage1.command.schema.json",
           "role": "cli_json_envelope",
           "selector": "$id,oneOf",
-          "sha256": "dc99e7e7c9d08fdc467a606cae13aba8f7a0caddcd328cc7efe9e4e2a966a39f"
+          "sha256": "5899cbe7034b39ee5d9e5e55adec3563e6848f650a35d62fc9a1ecf41529eb7b"
         },
         {
           "path": "stage1/compiler-contracts/snapshots/capability-ledger.json",
@@ -101,7 +101,7 @@
           "path": "stage1/crates/axiomc/src/main.rs",
           "role": "cli_command_graph_parity",
           "selector": "Command and nested command variant names",
-          "sha256": "d6550f596cc53b7f98f276da4a21be22c686d8d895e5bc49d1ca10927deb8cc7"
+          "sha256": "983e3848ad152b7e619fbd38baf3b0c3f7b341c5e832cfba99879b291c381e76"
         }
       ],
       "stability": "experimental",
@@ -1401,19 +1401,19 @@
       "id": "axiom://schema/axiom.stage1.command",
       "kind": "schema",
       "migration": {
-        "action": "Update consumers to understand the new diagnostic and lowering fields before consuming axiom.stage1.command envelopes."
+        "action": "Update consumers to understand the diagnostic and lowering fields before consuming axiom.stage1.command envelopes. Before requesting check --explain-lowering, accept the optional lowering_preview field on each package. A bounded_static_output_candidate is not proof of a successful build."
       },
-      "signature": "published schema id=https://omt-global.github.io/axiom/schemas/axiom.stage1.command.schema.json; semantic_digest=af9d81f8190930b6e8bff7726198f2dfb2f1792985b34967bb2355cdc2f67b0f",
+      "signature": "published schema id=https://omt-global.github.io/axiom/schemas/axiom.stage1.command.schema.json; semantic_digest=b608fe755d7abca062443527cd2f449909710b076fc99575cbd3883ef9fc3d58",
       "sources": [
         {
           "path": "stage1/compiler-contracts/schemas/axiom.stage1.command.schema.json",
           "role": "published_schema",
           "selector": "$id,properties.schema_version.const",
-          "sha256": "dc99e7e7c9d08fdc467a606cae13aba8f7a0caddcd328cc7efe9e4e2a966a39f"
+          "sha256": "5899cbe7034b39ee5d9e5e55adec3563e6848f650a35d62fc9a1ecf41529eb7b"
         }
       ],
       "stability": "experimental",
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     {
       "id": "axiom://schema/axiom.stage1.v1",
