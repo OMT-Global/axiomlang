@@ -170,6 +170,30 @@ failed cases include escaped diagnostics and stderr.
 Workspace-only roots are supported as long as build/run commands select a
 concrete member package with `-p/--package`.
 
+## Preview native lowering
+
+Use `axiomc check --explain-lowering` to see which native build path the
+compiler would select after analysis, without emitting a binary or evaluating
+the program for static output. From the repository root:
+
+```sh
+axiomc check stage1/examples/hello --json --explain-lowering
+axiomc check stage1/examples/arrays --json --explain-lowering
+```
+
+In JSON, inspect `packages[].lowering_preview`. The first example selects
+`direct_native_runtime`; native code with static folds is reported separately
+as `direct_native_runtime_with_static_folds`. The second example reports
+`bounded_static_output_candidate`: the evaluator has not run, so a later
+build can still fail. None of these results proves a successful build or run.
+
+If the compiler cannot select a supported path, the command exits nonzero
+and returns a diagnostic instead of a successful preview. For example,
+`axiomc check stage1/examples/capabilities --json --explain-lowering`
+reports `backend.runtime_lowering_required`. Use `-p` to select a workspace
+member. Run property checks separately; `--properties` and
+`--explain-lowering` cannot be combined.
+
 ## JSON contract
 
 `axiomc check --json`, `build --json`, `run --json`, `test --json`,

@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 mod agent_task_cli;
+mod check_cli;
 mod benchmark;
 mod formatter;
 mod formatter_cli;
@@ -92,6 +93,12 @@ enum Command {
         /// Emit an axiom.stage1.v1 JSON envelope for agent/tool consumption.
         #[arg(long)]
         json: bool,
+        /// Preview host lowering without emitting an artifact or running properties.
+        ///
+        /// A bounded_static_output_candidate has not been evaluated. The build
+        /// can still fail while collecting static output.
+        #[arg(long, conflicts_with = "properties")]
+        explain_lowering: bool,
         /// After type and ownership checks pass, run discovered property fixtures.
         #[arg(long)]
         properties: bool,
@@ -669,69 +676,20 @@ fn main() {
             path,
             json,
             properties,
+            explain_lowering,
             backend,
             exports,
             debug_symbols,
             macro_recursion_limit,
             package,
         } => {
-            match check_project_with_options(
-                &path,
-                &CheckOptions {
-                    package: package.clone(),
-                    include_exports: exports,
-                    include_debug_symbols: debug_symbols,
-                    macro_recursion_limit,
-                },
-            ) {
-                Ok(output) => {
-                    let property_output = if properties {
-                        match run_property_check_tests(&path, backend, package.clone()) {
-                            Ok(output) => Some(output),
-                            Err(error) => std::process::exit(print_error("check", error, json)),
-                        }
-                    } else {
-                        None
-                    };
-
-                    if json {
-                        let mut payload = json_contract::check_success(&path, &output);
-                        if let Some(property_output) = &property_output {
-                            payload["ok"] = serde_json::json!(property_output.failed == 0);
-                            payload["properties"] =
-                                json_contract::test_property_summary(property_output);
-                        }
-                        let code = if property_output
-                            .as_ref()
-                            .map(|output| output.failed == 0)
-                            .unwrap_or(true)
-                        {
-                            0
-                        } else {
-                            1
-                        };
-                        print_json_output_or_error("check", &payload, code)
-                    } else {
-                        for warning in &output.warnings {
-                            eprintln!("{warning}");
-                        }
-                        eprintln!("OK");
-                        if let Some(property_output) = &property_output {
-                            print_property_summary(property_output);
-                        }
-                        if property_output
-                            .as_ref()
-                            .map(|output| output.failed == 0)
-                            .unwrap_or(true)
-                        {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                }
-                Err(error) => print_error("check", error, json),
-            }
+            let options = CheckOptions {
+                package,
+                include_exports: exports,
+                include_debug_symbols: debug_symbols,
+                macro_recursion_limit,
+            };
+            check_cli::run(&path, &options, json, explain_lowering, properties, backend)
         }
         Command::Build {
             path,
