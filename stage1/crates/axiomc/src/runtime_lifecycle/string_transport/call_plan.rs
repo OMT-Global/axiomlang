@@ -1,7 +1,7 @@
 //! Proposed owned-string shape under the dynamic aggregate ABI v1 rules.
-//! Inspection only: this neither authorizes a move nor lowers a native call.
+//! Plans are descriptive only. Reference moves still require lifecycle checks.
 
-use super::{Diagnostic, OwnedString, SourceSpan, StringCallTransport};
+use super::{Diagnostic, OwnedString, SourceSpan, StringCallTransport, TransferKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CallTarget<'a> {
@@ -60,7 +60,24 @@ impl StringCallTransport {
             capacity,
         })
     }
+
+    /// Qualify the live source before moving it. The existing transfer owns
+    /// all borrow, frame and cleanup checks and preserves length and capacity.
+    pub fn transfer_for_target<'a>(
+        &mut self,
+        kind: TransferKind,
+        value: OwnedString,
+        target: CallTarget<'a>,
+        span: SourceSpan,
+    ) -> Result<(OwnedString, StringCallPlan<'a>), Diagnostic> {
+        let plan = self.call_plan(&value, target, span)?;
+        let moved = self.transfer(kind, value, span)?;
+        Ok((moved, plan))
+    }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod transfer_tests;
