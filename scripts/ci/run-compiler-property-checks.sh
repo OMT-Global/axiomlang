@@ -128,6 +128,8 @@ for case in cases:
         raise SystemExit("property case has no stable name")
     if not isinstance(case.get("duration_ms"), int) or case["duration_ms"] < 0:
         raise SystemExit(f"property case {case.get('name')} has invalid duration")
+    if not isinstance(case.get("ok"), bool):
+        raise SystemExit(f"property case {case.get('name')} lacks a boolean outcome")
     error = case.get("error") or {}
     tolerated_unexecuted = (
         case.get("ok") is False
@@ -148,4 +150,7 @@ for case in cases:
         raise SystemExit(f"compiler property case {case.get('name')} used generated Rust")
     if case.get("ok") is False and case.get("error", {}).get("code") != "backend.runtime_lowering_required":
         raise SystemExit(f"compiler property case {case.get('name')} failed unexpectedly")
+
+passed = sum(case["ok"] for case in cases)
+print(f"compiler properties passed: {passed}/{len(cases)} (runtime lowering required: {len(cases) - passed})")
 PY

@@ -34,13 +34,27 @@ if payload.get("backend") != "cranelift":
     raise SystemExit(
         f"{command_name} for {project} must run on cranelift, got {payload.get('backend')!r}"
     )
-for case in payload.get("cases", []):
+cases = payload.get("cases")
+if not isinstance(cases, list) or not cases:
+    raise SystemExit(f"{command_name} for {project} produced no cases")
+for case in cases:
+    if command_name == "property test" and case.get("kind") != "property":
+        raise SystemExit(f"non-property case in --properties output for {project}")
+    if not isinstance(case.get("ok"), bool):
+        raise SystemExit(f"{command_name} case {case.get('name')} for {project} lacks a boolean outcome")
     if case.get("generated_rust") is not None:
         raise SystemExit(
             f"{command_name} case {case.get('name')} for {project} emitted generated Rust"
         )
     if not case.get("ok") and case.get("error", {}).get("code") != "backend.runtime_lowering_required":
         raise SystemExit(f"{command_name} case {case.get('name')} for {project} failed unexpectedly")
+
+passed = sum(case["ok"] for case in cases)
+summary = f"{passed}/{len(cases)} (runtime lowering required: {len(cases) - passed})"
+if command_name == "property test":
+    print(summary)
+elif passed < len(cases):
+    print(f"{project} cases passed: {summary}")
 PY
 }
 
@@ -49,18 +63,7 @@ temp_reports+=("$property_report")
 capture_report "$property_report" \
   cargo run --manifest-path stage1/Cargo.toml -p axiomc -- test stage1/examples/stdlib_testing \
     --properties --backend cranelift --json
-assert_cranelift_report "$property_report" "property test" "stage1/examples/stdlib_testing"
-
-property_ratio="$(
-  python3 - "$property_report" <<'PY'
-import json
-import sys
-
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
-properties = payload.get("properties", {})
-print(f"{properties.get('passed', 0)}/{properties.get('total', 0)}")
-PY
-)"
+property_ratio="$(assert_cranelift_report "$property_report" "property test" "stage1/examples/stdlib_testing")"
 
 echo "properties passed: $property_ratio"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
