@@ -64,8 +64,15 @@ def require(condition: bool, message: str) -> None:
 
 
 def load(path: Path) -> Any:
+    def unique_object(members: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = {}
+        for key, value in members:
+            require(key not in result, f"duplicate field {key!r} in {path}")
+            result[key] = value
+        return result
+
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     except (OSError, json.JSONDecodeError) as error:
         raise ContractError(f"unable to load {path}: {error}") from error
 
@@ -90,7 +97,7 @@ def json_equal(left: Any, right: Any) -> bool:
     if isinstance(left, dict):
         return set(left) == set(right) and all(json_equal(left[key], right[key]) for key in left)
     if isinstance(left, list):
-        return len(left) == len(right) and all(json_equal(a, b) for a, b in zip(left, right, strict=True))
+        return len(left) == len(right) and all(json_equal(a, b) for a, b in zip(left, right))
     return left == right
 
 
@@ -176,9 +183,29 @@ def reject_host_capture(value: Any) -> None:
 
 
 def readiness_row(payload: dict[str, Any], row_id: str) -> dict[str, Any]:
-    rows = {item["id"]: item for item in payload["rows"]}
-    require(row_id in rows, f"{row_id} readiness row missing")
-    return rows[row_id]
+    rows = [item for item in payload["rows"] if item["id"] == row_id]
+    require(bool(rows), f"{row_id} readiness row missing")
+    require(len(rows) == 1, f"duplicate {row_id} readiness row")
+    return rows[0]
+
+
+def validate_proof_gates(item: dict[str, Any], label: str) -> None:
+    # The mutation target has the contract target as a prefix. Compare complete
+    # targets in the declared make chain without executing repository data.
+    command = item.get("validatingCommand")
+    require(isinstance(command, str), f"{label} proof gates missing")
+    targets = set()
+    for clause in command.split("&&"):
+        words = re.split(r"[ \t]+", clause.strip(" \t"))
+        require(
+            len(words) >= 2
+            and words[0] == "make"
+            and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", arg) for arg in words[1:]),
+            f"{label} proof gates must be direct make targets joined by &&",
+        )
+        targets.update(words[1:])
+    require("stage1-compiler-scale-proof-v1-test" in targets, f"{label} mutation gate missing")
+    require("stage1-compiler-scale-proof-v1" in targets, f"{label} contract gate missing")
 
 
 def validate_readiness(root: Path) -> None:
@@ -189,8 +216,7 @@ def validate_readiness(root: Path) -> None:
     require(production["blockerIssues"] == [1427], "production blocker drifted")
     require(production["dependencies"] == DEPENDENCIES, "production dependencies drifted")
     require(required_evidence <= set(production["evidence"]), "production compiler-scale evidence missing")
-    require("make stage1-compiler-scale-proof-v1-test" in production["validatingCommand"], "production mutation gate missing")
-    require("make stage1-compiler-scale-proof-v1" in production["validatingCommand"], "production contract gate missing")
+    validate_proof_gates(production, "production")
     self_hosting = load(root / SELF_HOSTING_READINESS)
     command = readiness_row(self_hosting, "compiler_command_surface")
     rewrite = readiness_row(self_hosting, "compiler_scale_rewrite_fixture")
@@ -199,7 +225,7 @@ def validate_readiness(root: Path) -> None:
     for label, item in (("command", command), ("rewrite", rewrite)):
         require(item["blockerIssues"] == [1427], f"{label} blocker drifted")
         require(required_evidence <= set(item["evidence"]), f"{label} compiler-scale evidence missing")
-        require("make stage1-compiler-scale-proof-v1-test" in item["validatingCommand"], f"{label} mutation gate missing")
+        validate_proof_gates(item, label)
 
 
 def validate_contract(root: Path) -> dict[str, Any]:
@@ -247,7 +273,7 @@ def validate_contract(root: Path) -> dict[str, Any]:
     fixtures = snapshot["fixtures"]
     names = [fixture["id"].rsplit("/", 1)[-1] for fixture in fixtures]
     require(names == FIXTURE_NAMES, "fixture inventory must be complete and sorted")
-    for fixture, name in zip(fixtures, names, strict=True):
+    for fixture, name in zip(fixtures, names):
         bootstrap = name in BOOTSTRAP_FIXTURES
         require(fixture["status"] == ("bootstrap_pass" if bootstrap else "target_gap"), f"fixture status drifted for {name}")
         require(fixture["runtime_origin"] is (name in RUNTIME_FIXTURES), f"fixture runtime origin drifted for {name}")
