@@ -1,6 +1,6 @@
-# Direct-native addition overflow evidence
+# Direct-native integer overflow evidence
 
-This document records the signed and unsigned addition evidence slices of [issue #1659](https://github.com/OMT-Global/axiomlang/issues/1659). It applies the existing [Stage1 numeric overflow policy](stage1.md#numeric-overflow-policy) to the direct-native Cranelift path; it does not close the broader numeric-operations contract.
+[Issue #1659](https://github.com/OMT-Global/axiomlang/issues/1659) tracks integer overflow on the direct-native Cranelift path. The [Stage1 numeric overflow policy](stage1.md#numeric-overflow-policy) defines addition. The subtraction and multiplication results below describe the tested backend and widths.
 
 ## Contract
 
@@ -61,7 +61,42 @@ not execute arithmetic and do not qualify full-width unsigned support.
 Special-case intrinsics that expose `u64` values are not evidence for general
 unsigned arithmetic.
 
-Run the native matrix and the existing narrow-width regression with:
+### Unsigned subtraction and multiplication
+
+For each type, the program reads stdin and converts its byte count to the
+operand type. Each row runs twice per build mode on the same compiled binary.
+The empty input checks an in-range result. A single byte crosses the boundary.
+
+| Expression | Type | Empty stdin, stdout / exit | One byte, stdout / exit |
+| --- | --- | --- | --- |
+| `0 - count` | `u8` | `0` / 0 | `255` / 42 |
+| `0 - count` | `u16` | `0` / 0 | `65535` / 42 |
+| `0 - count` | `u32` | `0` / 0 | `4294967295` / 42 |
+| `MAX * (count + 1)` | `u8` | `255` / 0 | `254` / 42 |
+| `MAX * (count + 1)` | `u16` | `65535` / 0 | `65534` / 42 |
+| `MAX * (count + 1)` | `u32` | `4294967295` / 0 | `4294967294` / 42 |
+
+Both debug and release builds print a trailing newline and leave stderr empty.
+The direct-native execution checks above apply to all 12 builds and 24 runs.
+For `u64` and `usize`, eight additional build attempts must produce the same
+`backend.runtime_lowering_required` diagnostic and no artifact.
+
+On macOS arm64 the combined integration target passed on 2026-12-12 with
+38 native builds, 76 binary executions and 12 rejected builds.
+
+### Signed behavior to investigate
+
+A separate macOS arm64 probe used the same two inputs and build flags, with
+a signed variable initialized to `MIN` for subtraction or `MAX` for multiplication.
+With one input byte, `MIN - count` and `MAX * (count + 1)` produced structured
+overflow diagnostics in debug for `i8`, `i16` and `i32`. For `int`, `i64` and
+`isize`, debug printed `MAX` and `-2` respectively and exited successfully.
+All six types wrapped in release. The signed subtraction and multiplication
+policy remains open in #1659. The integration test only asserts signed addition.
+
+### Reproduce the integration tests
+
+Run the native matrix and the existing narrow-width regression.
 
 ```sh
 cargo test --manifest-path stage1/Cargo.toml -p axiomc --test cranelift_numeric_overflow --features run-native-tests --locked --offline
@@ -75,4 +110,8 @@ feature retain the capability-based skip when `cc` is absent.
 
 ## Remaining issue scope
 
-Issue #1659 remains open for full-width unsigned execution, an explicit cross-backend contract and runtime matrix for subtraction, multiplication, unary negation, division edge cases, and explicit wrapping/checked operations. Those operations must not be assigned new semantics merely by extrapolating this addition repair. Broader profile-policy changes require a separate language decision. The unsigned evidence adds tests only; it changes no production arithmetic or profile policy. Linux and Windows execution of the new cases is not claimed by the local macOS result.
+Issue #1659 remains open for full-width unsigned execution, the signed
+differences above, cross-backend coverage, unary negation, division edge
+cases and explicit wrapping or checked operations. The new unsigned tests
+leave production arithmetic and profile policy unchanged. The local result
+covers macOS arm64 only.

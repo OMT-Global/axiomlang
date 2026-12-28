@@ -112,6 +112,27 @@ fn signed_addition_checks_runtime_overflow_in_debug_and_wraps_in_release() {
 
 #[test]
 fn unsigned_addition_proves_runtime_wrapping_or_fails_closed() {
+    check_unsigned_boundary("add", |ty, max| (format!("{max}{ty} + offset"), max, 0));
+}
+
+#[test]
+fn unsigned_subtraction_proves_runtime_wrapping_or_fails_closed() {
+    // Group the literal so the final "e" in 0usize cannot be parsed as
+    // an exponent before the minus sign (the separate parser issue #1760).
+    check_unsigned_boundary("sub", |ty, max| (format!("(0{ty}) - offset"), 0, max));
+}
+
+#[test]
+fn unsigned_multiplication_proves_runtime_wrapping_or_fails_closed() {
+    // A runtime factor of 1 is the control. Doubling MAX wraps to MAX - 1.
+    check_unsigned_boundary("mul", |ty, max| {
+        (format!("{max}{ty} * (offset + 1{ty})"), max, max - 1)
+    });
+}
+
+// The fixture supplies the expression, its control result and the wrapped
+// value. All operations must prove the same native execution boundary.
+fn check_unsigned_boundary(operation: &str, fixture: impl Fn(&str, u64) -> (String, u64, u64)) {
     if which::which("cc").is_err() {
         assert!(
             !cfg!(feature = "run-native-tests"),
@@ -123,15 +144,16 @@ fn unsigned_addition_proves_runtime_wrapping_or_fails_closed() {
 
     let directory = tempfile::tempdir().expect("temporary unsigned projects");
     for (ty, max) in [
-        ("u8", "255"),
-        ("u16", "65535"),
-        ("u32", "4294967295"),
-        ("u64", "18446744073709551615"),
-        ("usize", "18446744073709551615"),
+        ("u8", u64::from(u8::MAX)),
+        ("u16", u64::from(u16::MAX)),
+        ("u32", u64::from(u32::MAX)),
+        ("u64", u64::MAX),
+        ("usize", u64::MAX),
     ] {
+        let (expression, control, wrapped) = fixture(ty, max);
         for debug in [false, true] {
             let mode = if debug { "debug" } else { "release" };
-            let label = format!("unsigned-add-{ty}-{mode}");
+            let label = format!("unsigned-{operation}-{ty}-{mode}");
             let project = directory.path().join(&label);
             write_manifest(&project, &label);
             fs::write(
@@ -142,9 +164,9 @@ fn unsigned_addition_proves_runtime_wrapping_or_fails_closed() {
 fn main(): int {{
 let content: string = read_to_string()
 let offset: {ty} = len(content) as {ty}
-let value: {ty} = {max}{ty} + offset
+let value: {ty} = {expression}
 print value as int
-if value == 0{ty} {{
+if value == {wrapped}{ty} {{
 return 42
 }} else {{
 return 0
@@ -232,7 +254,9 @@ return 0
                 .expect("unsigned native binary path");
             // The same artifact must observe both runtime inputs. This catches
             // trapping in debug, missing narrow casts, and compile-time answers.
-            for (input, expected, value) in [(b"".as_slice(), 0, max), (b"x".as_slice(), 42, "0")] {
+            for (input, expected, value) in
+                [(b"".as_slice(), 0, control), (b"x".as_slice(), 42, wrapped)]
+            {
                 let run = run_with_stdin(binary, input);
                 assert_eq!(
                     run.status.code(),
