@@ -357,3 +357,5 @@ fn single_variable_index_is_a_runtime_value_that_may_be_fixed() {
     assert!(edit.contains("may be fixed"));
     assert!(!edit.contains("more than one indexed element"));
 }
+
+mod declined_loop;

@@ -49,6 +49,7 @@ mod cranelift_unicode_scalars;
 use host_cli::lower_i64_top_level_runtime_stmts;
 mod compilation_mode;
 mod native_statement_diagnostic;
+use native_statement_diagnostic::OutputDecline;
 mod native_helper_failure;
 mod native_preview;
 mod owned_projections;
@@ -431,8 +432,11 @@ pub fn compile_cranelift_hello_spike(
     target: Option<&str>,
     debug: bool,
 ) -> Result<CraneliftCompilationMode, Diagnostic> {
+    let selected = native_preview::select_native_lowering(
+        program, capabilities, package_root, fs_root, target, debug,
+    ).map_err(|why| why.diagnose(program, capabilities, package_root, fs_root))?;
     compile_cranelift_selected(program, capabilities, package_root, fs_root,
-        object_path, binary_path, target, debug).map_err(|error| {
+        object_path, binary_path, selected).map_err(|error| {
         native_statement_diagnostic::enrich(error, program, capabilities, package_root, fs_root)
     })
 }
@@ -444,12 +448,9 @@ fn compile_cranelift_selected(
     fs_root: &Path,
     object_path: &Path,
     binary_path: &Path,
-    target: Option<&str>,
-    debug: bool,
+    selected: native_preview::NativeSelection,
 ) -> Result<CraneliftCompilationMode, Diagnostic> {
-    match native_preview::select_native_lowering(
-        program, capabilities, package_root, fs_root, target, debug,
-    )? {
+    match selected {
         native_preview::NativeSelection::DirectNative { lowered, mode } => {
             axiomc_backend_cranelift::compile_i64_exit_program(lowered, object_path, binary_path)
                 .map_err(|err| {
@@ -716,7 +717,18 @@ fn lower_i64_top_level_output_program_with_helper_site(
     capabilities: &CapabilityConfig,
     package_root: &Path,
     fs_root: &Path,
+    failed_helper: Option<&mut Option<Function>>,
+) -> Option<I64ExitProgram> {
+    lower_i64_top_level_output_with_sites(program, capabilities, package_root, fs_root, failed_helper, None)
+}
+
+fn lower_i64_top_level_output_with_sites<'mir>(
+    program: &'mir Program,
+    capabilities: &CapabilityConfig,
+    package_root: &Path,
+    fs_root: &Path,
     mut failed_helper: Option<&mut Option<Function>>,
+    decline: Option<&mut OutputDecline<'mir>>,
 ) -> Option<I64ExitProgram> {
     if program.stmts.is_empty() {
         return None;
@@ -857,7 +869,7 @@ fn lower_i64_top_level_output_program_with_helper_site(
         })
         .collect::<Option<Vec<_>>>()?;
     let mut locals = Vec::new();
-    let stmts = lower_i64_runtime_stmts(
+    let stmts = lower_i64_runtime_stmts_with_site(
         &program.stmts,
         &mut locals,
         HashMap::new(),
@@ -865,6 +877,8 @@ fn lower_i64_top_level_output_program_with_helper_site(
         &helper_signatures,
         &static_bindings,
         true,
+        decline,
+        false,
     )?;
     Some(I64ExitProgram {
         functions,
@@ -2362,6 +2376,7 @@ fn lower_i64_aggregate_return_body(
                     helper_signatures,
                     static_bindings,
                     true,
+                    None,
                 )?);
             }
             _ => return None,
@@ -2487,6 +2502,7 @@ fn lower_i64_aggregate_return_block(
                 helper_signatures,
                 static_bindings,
                 allow_stdio_effects,
+                None,
             )?);
         }
     }
@@ -3777,6 +3793,7 @@ fn lower_i64_body(
                     helper_signatures,
                     static_bindings,
                     allow_stdio_effects,
+                    None,
                 )?);
             }
             _ => return None,
@@ -3854,14 +3871,15 @@ fn lower_i64_body(
     Some((locals, lowered_stmts, body))
 }
 
-fn lower_i64_runtime_stmt_stmts(
-    stmt: &Stmt,
+fn lower_i64_runtime_stmt_stmts<'mir>(
+    stmt: &'mir Stmt,
     locals: &mut Vec<CraneliftI64Expr>,
     local_indexes: HashMap<String, usize>,
     local_conditions: HashMap<String, CraneliftI64Condition>,
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
     allow_stdio_effects: bool,
+    decline: Option<&mut OutputDecline<'mir>>,
 ) -> Option<Vec<CraneliftI64Stmt>> {
     if let Some(assigns) =
         lower_i64_aggregate_local_assign_stmts(stmt, &local_indexes, static_bindings)
@@ -3944,6 +3962,7 @@ fn lower_i64_runtime_stmt_stmts(
         helper_signatures,
         static_bindings,
         allow_stdio_effects,
+        decline,
     )?])
 }
 
@@ -3988,6 +4007,7 @@ fn lower_i64_helper_call_aggregate_condition_stmt_stmts(
                 helper_signatures,
                 static_bindings,
                 allow_stdio_effects,
+                None,
             )?);
             *locals = trial_locals;
             Some(setup)
@@ -4017,6 +4037,7 @@ fn lower_i64_helper_call_aggregate_condition_stmt_stmts(
                 helper_signatures,
                 static_bindings,
                 allow_stdio_effects,
+                None,
             )?);
             *locals = trial_locals;
             Some(setup)
@@ -4322,14 +4343,15 @@ fn lower_i64_aggregate_local_assign_stmts(
     )
 }
 
-fn lower_i64_runtime_stmt(
-    stmt: &Stmt,
+fn lower_i64_runtime_stmt<'mir>(
+    stmt: &'mir Stmt,
     locals: &mut Vec<CraneliftI64Expr>,
     local_indexes: HashMap<String, usize>,
     local_conditions: HashMap<String, CraneliftI64Condition>,
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
     allow_stdio_effects: bool,
+    decline: Option<&mut OutputDecline<'mir>>,
 ) -> Option<CraneliftI64Stmt> {
     match stmt {
         Stmt::Match { .. } => {
@@ -4452,7 +4474,7 @@ fn lower_i64_runtime_stmt(
                 helper_signatures,
                 static_bindings,
             )?,
-            body: lower_i64_runtime_stmts(
+            body: lower_i64_runtime_stmts_with_site(
                 body,
                 locals,
                 local_indexes,
@@ -4460,6 +4482,8 @@ fn lower_i64_runtime_stmt(
                 helper_signatures,
                 static_bindings,
                 allow_stdio_effects,
+                decline,
+                true,
             )?,
         }),
         Stmt::Break { .. } => Some(CraneliftI64Stmt::Break),
@@ -4954,11 +4978,28 @@ fn lower_i64_enum_match_stmt(
 fn lower_i64_runtime_stmts(
     stmts: &[Stmt],
     locals: &mut Vec<CraneliftI64Expr>,
+    local_indexes: HashMap<String, usize>,
+    local_conditions: HashMap<String, CraneliftI64Condition>,
+    helper_signatures: &HashMap<&str, I64HelperSignature>,
+    static_bindings: &I64StaticBindings,
+    allow_stdio_effects: bool,
+) -> Option<Vec<CraneliftI64Stmt>> {
+    lower_i64_runtime_stmts_with_site(
+        stmts, locals, local_indexes, local_conditions, helper_signatures, static_bindings,
+        allow_stdio_effects, None, false,
+    )
+}
+
+fn lower_i64_runtime_stmts_with_site<'mir>(
+    stmts: &'mir [Stmt],
+    locals: &mut Vec<CraneliftI64Expr>,
     mut local_indexes: HashMap<String, usize>,
     mut local_conditions: HashMap<String, CraneliftI64Condition>,
     helper_signatures: &HashMap<&str, I64HelperSignature>,
     static_bindings: &I64StaticBindings,
     allow_stdio_effects: bool,
+    mut decline: Option<&mut OutputDecline<'mir>>,
+    in_loop: bool,
 ) -> Option<Vec<CraneliftI64Stmt>> {
     let mut lowered = Vec::new();
     let mut scoped_static_bindings = static_bindings.clone();
@@ -4999,7 +5040,7 @@ fn lower_i64_runtime_stmts(
                 allow_stdio_effects,
             )?);
         } else {
-            lowered.extend(lower_i64_runtime_stmt_stmts(
+            let Some(part) = lower_i64_runtime_stmt_stmts(
                 stmt,
                 locals,
                 local_indexes.clone(),
@@ -5007,7 +5048,16 @@ fn lower_i64_runtime_stmts(
                 helper_signatures,
                 static_bindings,
                 allow_stdio_effects,
-            )?);
+                decline.as_deref_mut(),
+            ) else {
+                // Capture only a final refusal, never a speculative rewrite or an
+                // enclosing loop. The borrowed statement keeps its exact identity.
+                if in_loop && matches!(stmt, Stmt::Assign { .. }) && let Some(site) = decline {
+                    site.loop_assignment = Some(stmt);
+                }
+                return None;
+            };
+            lowered.extend(part);
         }
     }
     Some(lowered)
@@ -8922,6 +8972,7 @@ fn lower_i64_return_block(
                     helper_signatures,
                     static_bindings,
                     allow_stdio_effects,
+                    None,
                 )?);
             }
         }

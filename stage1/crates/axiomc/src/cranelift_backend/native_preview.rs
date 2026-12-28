@@ -16,30 +16,59 @@ pub(super) enum NativeSelection {
     BoundedStaticCandidate,
 }
 
+/// Keep evidence from selection separate from emission errors. Preview restores
+/// its debug flag before running the same failure-only diagnostics as build.
+pub(super) enum Rejection<'mir> {
+    Other(Diagnostic),
+    Output(OutputDecline<'mir>),
+}
+
+impl Rejection<'_> {
+    pub(super) fn diagnose(
+        self, program: &Program, capabilities: &CapabilityConfig, package_root: &Path, fs_root: &Path,
+    ) -> Diagnostic {
+        let enrich = |error| native_statement_diagnostic::enrich(
+            error, program, capabilities, package_root, fs_root,
+        );
+        let decline = match self {
+            Self::Other(error) => return enrich(error),
+            Self::Output(decline) => decline,
+        };
+        // Preserve specialized diagnostics, including a located statement
+        // whose repair is deliberately generic in an effectful context.
+        let error = enrich(runtime_lowering_required());
+        if decline.loop_assignment.is_some() && error == runtime_lowering_required() {
+            return decline.diagnostic(program).unwrap_or(error);
+        }
+        error
+    }
+}
+
 /// Fail-closed native selection shared by the build and the preview. Preserves the
 /// exact build order: host target check, debug flag, exit lowerer, output lowerer,
 /// entrypoint rejection, then purity (including recursion). Each lowerer runs at
 /// most once; no emission or static-output collection happens here.
-pub(super) fn select_native_lowering(
-    program: &Program,
+pub(super) fn select_native_lowering<'mir>(
+    program: &'mir Program,
     capabilities: &CapabilityConfig,
     package_root: &Path,
     fs_root: &Path,
     target: Option<&str>,
     debug: bool,
-) -> Result<NativeSelection, Diagnostic> {
+) -> Result<NativeSelection, Rejection<'mir>> {
     if target.is_some_and(|target| !crate::doctor::target_support::is_host_target(target)) {
-        return Err(unsupported(
+        return Err(Rejection::Other(unsupported(
             "the cranelift backend spike currently supports only the exact host target",
-        ));
+        )));
     }
     I64_DEBUG_BUILD.with(|flag| flag.set(debug));
     if let Some(lowered) = lower_i64_exit_program(program, capabilities, package_root, fs_root) {
         return Ok(NativeSelection::DirectNative { lowered, mode: direct_native_mode(program) });
     }
-    if let Some(lowered) =
-        lower_i64_top_level_output_program(program, capabilities, package_root, fs_root)
-    {
+    let mut decline = OutputDecline::default();
+    if let Some(lowered) = lower_i64_top_level_output_with_sites(
+        program, capabilities, package_root, fs_root, None, Some(&mut decline),
+    ) {
         return Ok(NativeSelection::DirectNative { lowered, mode: direct_native_mode(program) });
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -52,11 +81,12 @@ pub(super) fn select_native_lowering(
             .iter()
             .any(|function| function.source_name == "main" && function.params.is_empty())
     {
-        return Err(runtime_lowering_required());
+        return Err(Rejection::Other(runtime_lowering_required()));
     }
     if !allows_static_output_evaluation(program, capabilities) {
         return Err(static_output_purity::recursive_call_rejection(program, capabilities)
-            .unwrap_or_else(runtime_lowering_required));
+            .map(Rejection::Other)
+            .unwrap_or(Rejection::Output(decline)));
     }
     Ok(NativeSelection::BoundedStaticCandidate)
 }
@@ -75,9 +105,7 @@ pub(crate) fn preview_native(
     let selected =
         select_native_lowering(program, capabilities, package_root, fs_root, None, false);
     I64_DEBUG_BUILD.with(|flag| flag.set(previous));
-    let selection = selected.map_err(|error| {
-        native_statement_diagnostic::enrich(error, program, capabilities, package_root, fs_root)
-    })?;
+    let selection = selected.map_err(|why| why.diagnose(program, capabilities, package_root, fs_root))?;
     match selection {
         NativeSelection::DirectNative { mode, .. } => Ok(match mode {
             CraneliftCompilationMode::DirectNativeRuntime => "direct_native_runtime",
