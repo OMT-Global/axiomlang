@@ -5,6 +5,11 @@ use axiomc::syntax::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+// #1786: the expression-diagnostic checks live in this target, not a standalone
+// one, so PR-fast's Full Lib Suite, which runs this target by name, covers them.
+#[path = "syntax_migration_v1/expression_diagnostics.rs"]
+mod expression_diagnostics;
+
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../compiler-contracts/fixtures/syntax-migration-v1")
