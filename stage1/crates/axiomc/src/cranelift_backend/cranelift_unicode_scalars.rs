@@ -1,10 +1,37 @@
 use super::*;
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ScalarOperation {
+    Count,
+    At,
+}
+
+// Keep single-read analysis and lowering in agreement. Only the resolved
+// standard-library functions may stand in for the underlying intrinsics.
+pub(super) fn scalar_operation(
+    name: &str,
+    bindings: &I64StaticBindings,
+) -> Option<ScalarOperation> {
+    match name {
+        "string_scalar_count" => Some(ScalarOperation::Count),
+        "string_scalar_at" => Some(ScalarOperation::At),
+        _ => {
+            let function = bindings.functions.get(name)?;
+            match (function.path.as_str(), function.source_name.as_str()) {
+                ("<stdlib>/string.ax", "scalar_count") => Some(ScalarOperation::Count),
+                ("<stdlib>/string.ax", "scalar_at") => Some(ScalarOperation::At),
+                _ => None,
+            }
+        }
+    }
+}
+
 pub(crate) fn lower_i64_unicode_scalar_count_intrinsic_expr(
     name: &str,
     args: &[Expr],
     static_bindings: &I64StaticBindings,
 ) -> Option<CraneliftI64Expr> {
-    if name != "string_scalar_count" {
+    if scalar_operation(name, static_bindings) != Some(ScalarOperation::Count) {
         return None;
     }
     let [text] = args else {
@@ -18,7 +45,7 @@ pub(crate) fn lower_i64_unicode_scalar_count_intrinsic_expr(
     })
 }
 
-pub(crate) fn i64_expr_is_io_read_to_string_call(expr: &Expr, static_bindings: &I64StaticBindings) -> bool {
+fn i64_expr_is_io_read_to_string_call(expr: &Expr, static_bindings: &I64StaticBindings) -> bool {
     matches!(
         expr,
         Expr::Call { name, args, .. }
@@ -37,7 +64,7 @@ pub(crate) fn i64_expr_is_stdin_text_source(expr: &Expr, static_bindings: &I64St
     }
 }
 
-pub(crate) fn i64_stdin_text_binding_name(expr: &Expr) -> Option<&str> {
+fn i64_stdin_text_binding_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::VarRef { name, .. } => Some(name),
         Expr::StringBorrow { expr: inner, .. } => i64_stdin_text_binding_name(inner),
@@ -45,24 +72,57 @@ pub(crate) fn i64_stdin_text_binding_name(expr: &Expr) -> Option<&str> {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct I64StdinTextUsage {
-    pub(crate) len_uses: usize,
-    pub(crate) scalar_uses: usize,
+// The scalar lowering consumes stdin at the point of use. Preserve the
+// single-read guard for both top-level statements and nested blocks.
+pub(super) fn register_stdin_text_binding(
+    stmt: &Stmt,
+    remaining: &[Stmt],
+    bindings: &mut I64StaticBindings,
+) -> Option<()> {
+    if let Stmt::Let {
+        name,
+        ty: Type::String | Type::Str,
+        expr,
+        ..
+    } = stmt
+        && i64_expr_is_io_read_to_string_call(expr, bindings)
+    {
+        let usage = i64_scan_stdin_text_usage(name, remaining, bindings);
+        if usage.scalar_uses == 1 && usage.len_uses == 0 {
+            bindings.stdin_text_bindings.insert(name.clone());
+        } else if usage.scalar_uses > 0 {
+            return None;
+        }
+    }
+    Some(())
 }
 
-pub(crate) fn i64_scan_stdin_text_usage(name: &str, stmts: &[Stmt]) -> I64StdinTextUsage {
-    let mut usage = I64StdinTextUsage::default();
+struct I64StdinTextUsage<'a> {
+    bindings: &'a I64StaticBindings,
+    len_uses: usize,
+    scalar_uses: usize,
+}
+
+fn i64_scan_stdin_text_usage<'a>(
+    name: &str,
+    stmts: &[Stmt],
+    bindings: &'a I64StaticBindings,
+) -> I64StdinTextUsage<'a> {
+    let mut usage = I64StdinTextUsage {
+        bindings,
+        len_uses: 0,
+        scalar_uses: 0,
+    };
     for stmt in stmts {
         i64_scan_stdin_text_usage_stmt(name, stmt, &mut usage, 0);
     }
     usage
 }
 
-pub(crate) fn i64_scan_stdin_text_usage_stmt(
+fn i64_scan_stdin_text_usage_stmt(
     name: &str,
     stmt: &Stmt,
-    usage: &mut I64StdinTextUsage,
+    usage: &mut I64StdinTextUsage<'_>,
     depth: usize,
 ) {
     if depth > 8 {
@@ -114,10 +174,10 @@ pub(crate) fn i64_scan_stdin_text_usage_stmt(
     }
 }
 
-pub(crate) fn i64_scan_stdin_text_usage_expr(
+fn i64_scan_stdin_text_usage_expr(
     name: &str,
     expr: &Expr,
-    usage: &mut I64StdinTextUsage,
+    usage: &mut I64StdinTextUsage<'_>,
     depth: usize,
 ) {
     if depth > 12 {
@@ -132,10 +192,10 @@ pub(crate) fn i64_scan_stdin_text_usage_expr(
             if let [first, ..] = args.as_slice()
                 && i64_stdin_text_binding_name(first) == Some(name)
             {
-                match call_name.as_str() {
-                    "len" => usage.len_uses += 1,
-                    "string_scalar_count" | "string_scalar_at" => usage.scalar_uses += 1,
-                    _ => {}
+                if call_name == "len" {
+                    usage.len_uses += 1;
+                } else if scalar_operation(call_name, usage.bindings).is_some() {
+                    usage.scalar_uses += 1;
                 }
             }
             for arg in args {
@@ -227,6 +287,8 @@ mod tests {
         let mut bindings = I64StaticBindings::default();
         bindings.stdin_text_bindings.insert(String::from("text"));
 
+        assert!(scalar_operation("scalar_count", &bindings).is_none());
+        assert!(scalar_operation("scalar_at", &bindings).is_none());
         assert!(i64_expr_is_io_read_to_string_call(&stdin_read(), &bindings));
         assert!(i64_expr_is_stdin_text_source(&text_ref(), &bindings));
         assert!(i64_expr_is_stdin_text_source(
@@ -376,7 +438,8 @@ mod tests {
             Stmt::Continue { span: span() },
         ];
 
-        let usage = i64_scan_stdin_text_usage("text", &stmts);
+        let bindings = I64StaticBindings::default();
+        let usage = i64_scan_stdin_text_usage("text", &stmts, &bindings);
         assert_eq!(usage.scalar_uses, 3);
         assert_eq!(usage.len_uses, 3);
     }
