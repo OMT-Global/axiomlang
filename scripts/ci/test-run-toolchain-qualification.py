@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,42 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(tokens[tokens.index("--test") + 1], "cranelift_backend")
         # Any positional test-name filter after -- would silently narrow coverage.
         self.assertEqual(tokens[tokens.index("--") + 1:], ["--test-threads=1"])
+
+    def test_conformance_reuses_temp_directory_and_cleans_up_reports(self):
+        command = next(
+            shlex.split(check["command"]) for check in toolchain_qualification.DEFAULT_CHECKS
+            if check["id"] == "conformance"
+        )
+        with tempfile.TemporaryDirectory(prefix="axiom conformance ") as folder:
+            reports = Path(folder) / "reports"
+            reports.mkdir()
+            previous = reports / "axiom-stage1-conformance-cranelift.XXXXXX.json"
+            previous.write_text("keep")
+            # Require portable templates even on hosts where mktemp allows a suffix.
+            mktemp = Path(folder) / "mktemp"
+            mktemp.write_text('#!/bin/sh\ncase "$1" in *XXXXXX) exec "$REAL_MKTEMP" "$@";; *) exit 64;; esac\n')
+            mktemp.chmod(0o700)
+            cargo = Path(folder) / "cargo"
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$REPORT"\nexit "$STATUS"\n')
+            cargo.chmod(0o700)
+            env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"],
+                       TMPDIR=str(reports), REAL_MKTEMP=shutil.which("mktemp"))
+            valid = json.dumps({"backend": "cranelift", "ok": True, "properties": {"total": 1, "passed": 1}})
+            for status, report, expected, message in [
+                (0, valid, 0, "1/1 properties"),
+                (0, valid, 0, "1/1 properties"),
+                (1, "compiler failed", 1, "compiler failed"),
+                (0, '{"backend":"cranelift","ok":false}', 1, "stage1 conformance must pass"),
+            ]:
+                with self.subTest(status=status, report=report):
+                    result = subprocess.run(
+                        command, cwd=ROOT, env=dict(env, REPORT=report, STATUS=str(status)),
+                        text=True, capture_output=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertIn(message, result.stderr if expected else result.stdout)
+                    self.assertEqual(list(reports.iterdir()), [previous])
+                    self.assertEqual(previous.read_text(), "keep")
 
     def run_plan(self, checks, repo_root=ROOT, base_sha=None):
         temp = tempfile.TemporaryDirectory()
