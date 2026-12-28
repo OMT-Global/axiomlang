@@ -20,9 +20,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-assembler-x64]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-assembler-x64-meta]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-assembler-x64-meta]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-bforest]]
@@ -30,9 +40,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-bforest]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-bitset]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-bitset]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-codegen]]
@@ -40,9 +60,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-codegen]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-codegen-meta]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-codegen-meta]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-codegen-shared]]
@@ -50,9 +80,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-codegen-shared]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-control]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-control]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-entity]]
@@ -60,9 +100,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-entity]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-frontend]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-frontend]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-isle]]
@@ -70,9 +120,19 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-isle]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-module]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-module]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.cranelift-native]]
@@ -80,14 +140,29 @@ version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-native]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-object]]
 version = "0.132.0"
 when = "2026-05-21"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
+[[publisher.cranelift-object]]
+version = "0.132.3"
+when = "2026-06-24"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
 [[publisher.cranelift-srcgen]]
 version = "0.132.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.cranelift-srcgen]]
+version = "0.132.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.regalloc2]]
@@ -96,6 +171,12 @@ when = "2026-04-15"
 user-id = 3726
 user-login = "cfallin"
 user-name = "Chris Fallin"
+
+[[publisher.unicode-normalization]]
+version = "0.1.26"
+when = "2026-10-16"
+user-id = 1139
+user-login = "Manishearth"
 
 [[publisher.unicode-xid]]
 version = "0.2.6"
@@ -141,6 +222,11 @@ user-name = "Alex Crichton"
 [[publisher.wasmtime-internal-core]]
 version = "45.0.0"
 when = "2026-05-21"
+trusted-publisher = "github:bytecodealliance/wasmtime"
+
+[[publisher.wasmtime-internal-core]]
+version = "45.0.3"
+when = "2026-06-24"
 trusted-publisher = "github:bytecodealliance/wasmtime"
 
 [[publisher.wit-bindgen]]
@@ -1401,6 +1487,12 @@ version = "0.13.1"
 notes = "Exposes unsafe codegen APIs but does not itself contain unsafe"
 aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
 
+[[audits.google.audits.tempfile]]
+who = "Ying Hsu <yinghsu@chromium.org>"
+criteria = "safe-to-run"
+version = "3.10.1"
+aggregated-from = "https://chromium.googlesource.com/chromiumos/third_party/rust_crates/+/refs/heads/main/cargo-vet/audits.toml?format=TEXT"
+
 [[audits.google.audits.tower-service]]
 who = "ChromeOS"
 criteria = "safe-to-run"
@@ -1602,10 +1694,19 @@ who = "Tim Geoghegan <timg@divviup.org>"
 criteria = "safe-to-deploy"
 delta = "1.0.225 -> 1.0.226"
 
+[[audits.mozilla.wildcard-audits.unicode-normalization]]
+who = "Manish Goregaokar <manishsmail@gmail.com>"
+criteria = "safe-to-deploy"
+user-id = 1139 # Manishearth
+start = "2019-11-06"
+end = "2027-04-23"
+notes = "All code written or reviewed by Manish"
+aggregated-from = "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+
 [[audits.mozilla.wildcard-audits.unicode-xid]]
 who = "Manish Goregaokar <manishsmail@gmail.com>"
 criteria = "safe-to-deploy"
-user-id = 1139 # Manish Goregaokar (Manishearth)
+user-id = 1139 # Manishearth
 start = "2019-07-25"
 end = "2027-04-23"
 notes = "All code written or reviewed by Manish"
@@ -1890,6 +1991,19 @@ who = "Nika Layzell <nika@thelayzells.com>"
 criteria = "safe-to-deploy"
 delta = "0.13.1 -> 0.13.2"
 aggregated-from = "https://raw.githubusercontent.com/mozilla/cargo-vet/main/supply-chain/audits.toml"
+
+[[audits.mozilla.audits.tempfile]]
+who = "Chris Martin <cmartin@mozilla.com>"
+criteria = "safe-to-deploy"
+delta = "3.10.1 -> 3.16.0"
+notes = "Big change, but nothing unsafe and lots of it is documentation and convenience APIs"
+aggregated-from = "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+
+[[audits.mozilla.audits.tempfile]]
+who = "Jim Blandy <jimb@red-bean.com>"
+criteria = "safe-to-deploy"
+delta = "3.16.0 -> 3.27.0"
+aggregated-from = "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
 
 [[audits.mozilla.audits.toml_datetime]]
 who = "Jan-Erik Rediger <jrediger@mozilla.com>"
