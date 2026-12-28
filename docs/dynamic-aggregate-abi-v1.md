@@ -64,6 +64,11 @@ creates an independent obligation. Drop consumes one live obligation; a
 second drop is rejected. Early exit discharges live obligations in reverse
 creation order.
 
+Each borrow in the transition model has a nonempty string ID. Shared
+borrows of the same owner can overlap when their IDs are distinct. An
+`end_borrow` event must name a live borrow on that owner. The model allows
+reuse of an ID after its borrow ends.
+
 Executable compiler cases validate move-after-move and borrow-conflict
 diagnostics. The transition model validates clone independence, exactly-once
 discharge, double-drop rejection, and early-exit order. That model is not
