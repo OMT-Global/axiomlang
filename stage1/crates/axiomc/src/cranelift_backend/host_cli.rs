@@ -1,5 +1,33 @@
 use super::*;
 
+pub(super) fn is_entry(function: &Function) -> bool {
+    function.source_name == "main"
+        && function.params.is_empty()
+        && !function.is_property
+        && !function.is_async
+        && !function.is_extern
+}
+
+pub(super) fn is_arg_count_wrapper(function: &Function) -> bool {
+    function.path == "<stdlib>/cli.ax" && function.source_name == "arg_count"
+}
+
+pub(super) fn lower_arg_count(
+    name: &str,
+    args: &[Expr],
+    bindings: &I64StaticBindings,
+) -> Option<CraneliftI64Expr> {
+    // Only the entry function receives argc. Helper calls keep their existing ABI.
+    if !bindings.entry_has_args || !args.is_empty() {
+        return None;
+    }
+    let is_count = match bindings.functions.get(name) {
+        Some(function) => is_arg_count_wrapper(function),
+        None => name == "cli_arg_count",
+    };
+    is_count.then_some(CraneliftI64Expr::ArgCount)
+}
+
 pub(crate) fn lower_i64_top_level_runtime_stmts(source_stmts: &[Stmt]) -> Option<I64ExitProgram> {
     let mut stmts = Vec::new();
     let mut cli_arrays = HashSet::new();

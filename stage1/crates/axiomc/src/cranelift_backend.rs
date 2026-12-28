@@ -84,6 +84,9 @@ struct I64MutSliceAlias {
 
 #[derive(Clone, Default)]
 pub(crate) struct I64StaticBindings {
+    // Only the program entry receives argc and argv. Keep this off while
+    // lowering static initializers and helper bodies.
+    entry_has_args: bool,
     mut_slice_aliases: HashMap<String, I64MutSliceAlias>,
     values: HashMap<String, CraneliftI64Expr>,
     conditions: HashMap<String, CraneliftI64Condition>,
@@ -819,6 +822,7 @@ fn lower_i64_top_level_output_with_sites<'mir>(
         .iter()
         .filter(|function| {
             !fs_shim_wrappers.contains(&function.name)
+                && !host_cli::is_arg_count_wrapper(function)
                 && !is_i64_std_http_shim_wrapper(function)
                 && is_i64_function_return_type(&function.return_ty, &struct_defs, &static_bindings)
                 && function
@@ -868,6 +872,7 @@ fn lower_i64_top_level_output_with_sites<'mir>(
                 lower_i64_function(function, &helper_signatures, &static_bindings, &struct_defs))
         })
         .collect::<Option<Vec<_>>>()?;
+    static_bindings.entry_has_args = true;
     let mut locals = Vec::new();
     let stmts = lower_i64_runtime_stmts_with_site(
         &program.stmts,
@@ -897,24 +902,16 @@ fn lower_i64_exit_program(
     if !program.stmts.is_empty() {
         return lower_i64_top_level_runtime_stmts(&program.stmts);
     }
-    if let Some(main) = program.functions.iter().find(|function| {
-        function.source_name == "main"
-            && function.params.is_empty()
-            && !function.is_property
-            && !function.is_async
-            && !function.is_extern
-    }) && let Some(program) = lower_i64_top_level_runtime_stmts(&main.body)
+    let mut entries = program
+        .functions
+        .iter()
+        .filter(|function| host_cli::is_entry(function));
+    if let Some(main) = entries.clone().next()
+        && let Some(program) = lower_i64_top_level_runtime_stmts(&main.body)
     {
         return Some(program);
     }
-    let main = program.functions.iter().find(|function| {
-        function.source_name == "main"
-            && function.params.is_empty()
-            && is_i64_exit_type(&function.return_ty)
-            && !function.is_property
-            && !function.is_async
-            && !function.is_extern
-    })?;
+    let main = entries.find(|function| is_i64_exit_type(&function.return_ty))?;
     let struct_defs = program
         .structs
         .iter()
@@ -1464,6 +1461,7 @@ fn lower_i64_exit_program(
         .iter()
         .filter(|function| {
             function.name != main.name
+                && !host_cli::is_arg_count_wrapper(function)
                 && !process_status_wrappers.contains(&function.name)
                 && !env_get_wrappers.contains(&function.name)
                 && !env_cwd_wrappers.contains(&function.name)
@@ -1533,6 +1531,7 @@ fn lower_i64_exit_program(
             lower_i64_function(function, &helper_signatures, &static_bindings, &struct_defs)
         })
         .collect::<Option<Vec<_>>>()?;
+    static_bindings.entry_has_args = true;
     let (locals, stmts, body) = lower_i64_body(
         &main.params,
         &main.body,
@@ -13397,6 +13396,7 @@ fn lower_i64_expr(
                 helper_signatures,
                 static_bindings,
             )
+            .or_else(|| host_cli::lower_arg_count(name, args, static_bindings))
             .or_else(|| lower_i64_process_intrinsic_expr(name, args, static_bindings))
             .or_else(|| lower_i64_fs_write_intrinsic_expr(name, args, static_bindings))
             .or_else(|| lower_i64_fs_metadata_expr(name, args, static_bindings))
